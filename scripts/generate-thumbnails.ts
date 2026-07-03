@@ -644,6 +644,8 @@ const POST_CONFIGS: Record<string, PostConfig> = {
   'ai-structured-output':                     { pattern: 'neural',  colors: { bg1: '#1a0730', bg2: '#4a1070', accent: '#f0abfc', accent2: '#fae8ff' } },
   'two-pointer-sliding-window':               { pattern: 'code',    colors: { bg1: '#1c1714', bg2: '#3d302a', accent: '#fbbf24', accent2: '#fde68a' } },
   'llm-output-validation':                    { pattern: 'neural',  colors: { bg1: '#1a0730', bg2: '#4a1070', accent: '#f0abfc', accent2: '#fae8ff' } },
+  'greedy-algorithm':                         { pattern: 'code',    colors: { bg1: '#1c1714', bg2: '#3d302a', accent: '#fbbf24', accent2: '#fde68a' } },
+  'slo-sla-error-budget':                     { pattern: 'gauge',   colors: { bg1: '#0d1b2e', bg2: '#1a3d6b', accent: '#60a5fa', accent2: '#93c5fd' } },
 }
 
 // ── Title wrapping ───────────────────────────────────────────────────────────
