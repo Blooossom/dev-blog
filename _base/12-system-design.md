@@ -43,7 +43,7 @@
 281. retry storm은 왜 발생하고, jitter와 exponential backoff는 어떻게 완화할까?
 282. circuit breaker의 open, half-open, closed 상태는 장애 회복을 어떻게 판단할까?
 283. health check가 단순 `/ping`이면 실제 서비스 가능 상태를 놓칠 수 있는 이유는 무엇일까?
-284. SLO, SLA, error budget은 운영 우선순위를 정하는 데 어떻게 연결될까?
+~~284. SLO, SLA, error budget은 운영 우선순위를 정하는 데 어떻게 연결될까?~~ `작성완료`
 ~~285. blue-green, rolling, canary 배포는 각각 어떤 위험을 줄이고 어떤 운영 비용을 만든까?~~ `작성완료`
 286. feature flag는 단순 ON/OFF 스위치가 아니라 배포와 릴리즈를 분리하는 장치라고 볼 수 있을까?
 287. observability를 설계할 때 로그, 메트릭, 트레이스는 어느 수준의 cardinality와 retention을 가져야 할까?
