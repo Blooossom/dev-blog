@@ -22,8 +22,8 @@
 ## Authentication / Authorization
 
 516. 인증과 인가를 혼동하면 API 설계에서 어떤 보안 구멍이 생길 수 있을까?
-517. 비밀번호 저장에서 hashing, salting, stretching은 각각 어떤 공격 비용을 높이기 위한 장치일까?
-518. bcrypt, scrypt, Argon2 같은 password hashing 알고리즘은 일반 SHA 계열과 무엇이 다를까?
+~~517. 비밀번호 저장에서 hashing, salting, stretching은 각각 어떤 공격 비용을 높이기 위한 장치일까?~~ `작성완료`
+~~518. bcrypt, scrypt, Argon2 같은 password hashing 알고리즘은 일반 SHA 계열과 무엇이 다를까?~~ `작성완료`
 519. MFA는 계정 탈취 위험을 줄이지만, recovery flow가 약하면 어떤 우회 지점이 생길까?
 520. JWT는 stateless 인증에 유리하지만, 폐기, 회전, 권한 변경 반영에서 어떤 어려움이 있을까?
 521. access token과 refresh token의 수명과 저장 위치는 어떤 위협 모델을 기준으로 정해야 할까?
