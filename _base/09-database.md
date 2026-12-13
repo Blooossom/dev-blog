@@ -57,7 +57,7 @@
 193. shard key를 잘못 고르면 hot shard 문제가 왜 발생할까?
 194. read/write splitting은 부하 분산에 도움이 되지만, 어떤 쿼리를 primary로 보내야 할까?
 ~~195. DB connection pool이 고갈되면 애플리케이션에서는 어떤 증상으로 나타날까?~~ `작성완료`
-196. slow query log를 볼 때 단순 실행 시간 외에 lock wait, rows examined, rows sent를 같이 봐야 하는 이유는 무엇일까?
+~~196. slow query log를 볼 때 단순 실행 시간 외에 lock wait, rows examined, rows sent를 같이 봐야 하는 이유는 무엇일까?~~ `작성완료`
 197. backup이 있다고 해서 복구가 가능하다고 말할 수 없는 이유는 무엇이고, restore test는 왜 필요한가?
 198. migration 도중 컨럼 추가, backfill, 인덱스 생성은 무중단 배포에서 어떤 순서로 진행해야 할까?
 199. 대용량 테이블에 인덱스를 추가할 때 운영 중인 서비스에 어떤 부하가 생길 수 있을까?
