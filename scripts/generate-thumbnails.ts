@@ -647,6 +647,8 @@ const POST_CONFIGS: Record<string, PostConfig> = {
   'greedy-algorithm':                         { pattern: 'code',    colors: { bg1: '#1c1714', bg2: '#3d302a', accent: '#fbbf24', accent2: '#fde68a' } },
   'slo-sla-error-budget':                     { pattern: 'gauge',   colors: { bg1: '#0d1b2e', bg2: '#1a3d6b', accent: '#60a5fa', accent2: '#93c5fd' } },
   'password-hashing':                         { pattern: 'shield',  colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
+  'db-connection-pool-sizing':               { pattern: 'gauge',   colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
+  'frontend-state-types':                    { pattern: 'layers',  colors: { bg1: '#1a1033', bg2: '#3b1f7a', accent: '#c4b5fd', accent2: '#e9d5ff' } },
 }
 
 // ── Title wrapping ───────────────────────────────────────────────────────────
