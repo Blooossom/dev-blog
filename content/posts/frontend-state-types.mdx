@@ -1,0 +1,217 @@
+---
+title: 프론트엔드 상태 네 가지를 구분해야 하는 이유
+date: '2026-12-14'
+category: Frontend
+tags:
+  - React
+  - TypeScript
+  - 상태관리
+  - TanStackQuery
+  - React Hook Form
+summary: >-
+  client state, server state, form state, URL state를 구분하지 않으면 불필요한 전역 상태가 늘어나고 동기화 버그가 발생한다. 각 상태 타입에 맞는 도구와 위치를 선택하면 복잡도를 근본적으로 줄일 수 있다.
+thumbnail: /thumbnails/frontend-state-types.svg
+---
+
+client state, server state, form state, URL state를 구분하지 않으면 모든 상태를 하나의 전역 저장소에 쏟아붓게 된다. 그 결과 불필요한 로딩 상태 관리 코드, 캐시 무효화 버그, 과도한 리렌더링이 뒤따른다.
+
+## 왜 상태를 구분해야 할까
+
+대부분의 상태 복잡도는 "어디에 무엇을 담아야 하는가"를 결정하지 못한 데서 비롯된다. Redux 같은 전역 스토어에 API 응답부터 현재 선택된 탭까지 모두 넣으면, 각 상태의 생명주기와 갱신 방식이 뒤섞인다.
+
+상태를 네 가지로 나누면 각 타입에 최적화된 도구를 쓸 수 있고, 코드 복잡도가 선형적으로 감소한다.
+
+## 1. Client State
+
+**정의**: 서버와 무관하게 UI 내부에서만 의미를 가지는 상태.
+
+예시:
+- 모달 열림/닫힘
+- 현재 선택된 탭 인덱스
+- 다크 모드 토글
+- 드래그 중인 아이템
+
+**특징**: 서버에 저장할 필요가 없고, 새로고침하면 초기화돼도 무방하다.
+
+**도구**: `useState`, `useReducer`, Zustand, Jotai
+
+```typescript
+// 모달 상태 — 전역 스토어 불필요
+const [isOpen, setIsOpen] = useState(false);
+```
+
+Zustand를 쓰더라도 서버 상태와 클라이언트 상태를 같은 스토어에 섞지 않는다.
+
+```typescript
+// zustand — UI 전용 스토어
+interface UIStore {
+  sidebarOpen: boolean;
+  toggleSidebar: () => void;
+}
+
+const useUIStore = create<UIStore>((set) => ({
+  sidebarOpen: false,
+  toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
+}));
+```
+
+## 2. Server State
+
+**정의**: 서버에 존재하고, 클라이언트는 복사본을 보여주는 상태.
+
+예시:
+- 사용자 프로필
+- 게시글 목록
+- 주문 현황
+
+**특징**: 비동기 fetching, 캐싱, stale 처리, 재검증이 필요하다. 여러 컴포넌트가 같은 데이터를 필요로 하면 중복 요청이 발생하기 쉽다.
+
+**도구**: TanStack Query, SWR
+
+```typescript
+// TanStack Query — 서버 상태 전용
+function useUserProfile(userId: string) {
+  return useQuery({
+    queryKey: ['users', userId],
+    queryFn: () => fetchUser(userId),
+    staleTime: 5 * 60 * 1000, // 5분간 fresh
+  });
+}
+```
+
+TanStack Query는 동일한 `queryKey`에 대해 자동으로 요청을 중복 제거하고, 창이 포커스될 때 자동으로 재검증한다. 이 로직을 Redux로 직접 구현하면 수백 줄의 코드가 필요하다.
+
+### Redux에 서버 상태를 넣으면 생기는 문제
+
+```typescript
+// 나쁜 예 — Redux에 서버 상태 혼용
+const userSlice = createSlice({
+  name: 'user',
+  initialState: { data: null, loading: false, error: null },
+  reducers: {
+    fetchUserStart: (state) => { state.loading = true; },
+    fetchUserSuccess: (state, action) => {
+      state.loading = false;
+      state.data = action.payload;
+      // stale 처리? 캐시 무효화? 중복 요청 방지? → 직접 구현해야 함
+    },
+  },
+});
+```
+
+## 3. Form State
+
+**정의**: 사용자가 입력 중인 값과 그 유효성 상태.
+
+예시:
+- 로그인 폼의 이메일, 비밀번호
+- 체크박스 선택 여부
+- 필드별 에러 메시지
+
+**특징**: 입력 이벤트가 많아 과도한 리렌더링이 발생하기 쉽다. 유효성 검증 로직이 상태와 결합돼야 한다.
+
+**도구**: React Hook Form, Zod
+
+```typescript
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+
+const schema = z.object({
+  email: z.string().email('유효한 이메일을 입력하세요'),
+  password: z.string().min(8, '비밀번호는 8자 이상이어야 합니다'),
+});
+
+type LoginInput = z.infer<typeof schema>;
+
+function LoginForm() {
+  const { register, handleSubmit, formState: { errors } } = useForm<LoginInput>({
+    resolver: zodResolver(schema),
+  });
+
+  const onSubmit = (data: LoginInput) => {
+    // data는 타입 안전
+  };
+
+  return (
+    <form onSubmit={handleSubmit(onSubmit)}>
+      <input {...register('email')} />
+      {errors.email && <span>{errors.email.message}</span>}
+      <input type="password" {...register('password')} />
+      {errors.password && <span>{errors.password.message}</span>}
+    </form>
+  );
+}
+```
+
+React Hook Form은 비제어 컴포넌트 방식으로 입력을 관리하기 때문에, 타이핑할 때마다 리렌더링이 발생하지 않는다.
+
+## 4. URL State
+
+**정의**: URL에 직렬화돼 있는 상태로, 공유와 북마크가 가능한 상태.
+
+예시:
+- 검색 키워드 (`?q=typescript`)
+- 현재 페이지 번호 (`?page=3`)
+- 필터 조건 (`?category=backend&sort=latest`)
+- 모달 열림 여부 (`?modal=detail`)
+
+**특징**: 브라우저 히스토리와 연동되며, 새로고침해도 상태가 유지된다. `useState`로 관리하면 URL이 변경돼도 상태가 초기화되거나 반대로 URL과 상태가 불일치하는 버그가 생긴다.
+
+**도구**: Next.js `useSearchParams`, `nuqs`
+
+```typescript
+import { useSearchParams, useRouter, usePathname } from 'next/navigation';
+
+function SearchPage() {
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+
+  const query = searchParams.get('q') ?? '';
+  const page = Number(searchParams.get('page') ?? '1');
+
+  const setQuery = (value: string) => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('q', value);
+    params.set('page', '1'); // 검색어 바뀌면 첫 페이지로
+    router.push(`${pathname}?${params.toString()}`);
+  };
+
+  return (
+    <input
+      value={query}
+      onChange={(e) => setQuery(e.target.value)}
+    />
+  );
+}
+```
+
+## 네 가지 상태의 비교
+
+| 상태 타입 | 위치 | 생존 범위 | 주요 도구 |
+|-----------|------|-----------|-----------|
+| Client State | 메모리 | 컴포넌트 ~ 앱 세션 | useState, Zustand |
+| Server State | 서버 (캐시 복사본) | staleTime 기반 | TanStack Query |
+| Form State | 비제어 입력 / 메모리 | 폼 세션 | React Hook Form |
+| URL State | URL query string | 브라우저 히스토리 | useSearchParams, nuqs |
+
+## 혼용이 만들어내는 복잡도
+
+```typescript
+// 흔한 안티패턴 — 모든 것을 Redux에
+const slice = createSlice({
+  name: 'search',
+  initialState: {
+    query: '',       // URL state → URL에 두어야 뒤로 가기가 동작함
+    results: [],     // server state → 캐시, stale 처리 없음
+    page: 1,         // URL state
+    isLoading: false,// server state가 처리해야 할 로딩
+    filters: {},     // URL state 또는 client state
+  },
+});
+```
+
+이 패턴에서는 뒤로 가기를 누르면 URL의 `page`와 Redux의 `page`가 불일치하고, 탭을 새로 열면 검색 결과가 사라지며, 동일한 쿼리를 다른 컴포넌트에서 호출하면 중복 요청이 발생한다.
+
+상태를 네 가지 타입으로 구분하고 각 타입에 맞는 도구를 선택하는 것만으로도, 전역 상태 크기를 절반 이하로 줄이고 버그 표면적을 대폭 줄일 수 있다.
