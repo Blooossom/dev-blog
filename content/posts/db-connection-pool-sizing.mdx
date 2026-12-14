@@ -1,0 +1,148 @@
+---
+title: DB 커넥션 풀 크기, 크게 잡을수록 좋을까
+date: '2026-12-14'
+category: Backend
+tags:
+  - HikariCP
+  - ConnectionPool
+  - Spring
+  - DB
+  - 성능최적화
+summary: >-
+  DB 커넥션 풀 크기는 단순히 크게 잡을수록 처리량이 좋아지지 않는다. 커넥션 수는 CPU 코어와 I/O 대기 시간에 맞게 계산해야 하며, 과도한 풀 크기는 오히려 컨텍스트 스위칭 비용과 DB 서버 부하를 키운다.
+thumbnail: /thumbnails/db-connection-pool-sizing.svg
+---
+
+DB 커넥션 풀 크기는 단순히 크게 잡을수록 처리량이 좋아지지 않는다. 풀 크기와 처리량의 관계는 직선이 아니라 역U자 곡선에 가깝다. 적정 크기를 초과한 순간부터 성능은 오히려 하락한다.
+
+## 커넥션 풀이 필요한 이유
+
+DB 커넥션 하나를 맺는 과정에는 TCP handshake, 인증, 세션 초기화 등 상당한 오버헤드가 발생한다. 커넥션 풀은 이 연결을 미리 만들어두고 재사용함으로써 요청마다 새로 연결하는 비용을 없애준다.
+
+```
+요청 ──► 풀에서 커넥션 대출 ──► 쿼리 실행 ──► 커넥션 반납
+```
+
+Spring Boot에서는 HikariCP가 기본 풀 구현체다.
+
+```yaml
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 10
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+```
+
+## 풀 크기를 늘리면 처리량이 늘어날까
+
+직관적으로는 "커넥션이 많을수록 동시 처리가 많아진다"고 생각하기 쉽다. 그러나 현실은 다르다.
+
+### CPU 바운드 쿼리
+
+CPU가 연산을 처리하는 쿼리라면, 가용 CPU 코어 수를 초과하는 커넥션은 기다리게 된다. 100개의 커넥션이 8코어 CPU에서 동시에 실행되면 92개는 컨텍스트 스위칭 비용만 발생시킨다.
+
+### I/O 바운드 쿼리
+
+디스크 I/O나 네트워크 대기가 많은 쿼리는 스레드가 blocking 상태로 기다린다. 이때는 코어 수보다 많은 커넥션이 유효할 수 있다. 그러나 DB 서버 측에서도 커넥션당 메모리를 소비하기 때문에 한계가 있다.
+
+### 풀 크기와 성능의 관계
+
+```
+처리량
+  ▲
+  │       ★ 최적점
+  │      ╱  ╲
+  │     ╱    ╲
+  │    ╱      ╲ (컨텍스트 스위칭 비용 증가)
+  │   ╱        ╲
+  └──────────────────► 풀 크기
+```
+
+## HikariCP 권장 공식
+
+HikariCP 공식 문서에서는 다음 공식을 제안한다.
+
+```
+pool size = Tn × (Cm - 1) + 1
+```
+
+- `Tn`: 최대 스레드 수 (동시 요청 처리 스레드)
+- `Cm`: 단일 쿼리에서 필요한 최대 커넥션 수
+
+단순화하면 아래 공식도 자주 쓰인다.
+
+```
+pool size = (core_count × 2) + effective_spindle_count
+```
+
+예를 들어 4코어 CPU, SSD(spindle 1개)라면:
+
+```
+pool size = (4 × 2) + 1 = 9
+```
+
+이 값을 10으로 반올림해 사용하는 패턴이 일반적이다.
+
+## 실제 설정 예시
+
+```java
+@Configuration
+public class DataSourceConfig {
+
+    @Bean
+    @ConfigurationProperties("spring.datasource.hikari")
+    public HikariDataSource hikariDataSource() {
+        HikariDataSource ds = new HikariDataSource();
+        ds.setMaximumPoolSize(10);
+        ds.setMinimumIdle(5);
+        ds.setConnectionTimeout(30_000);
+        ds.setValidationTimeout(5_000);
+        ds.setIdleTimeout(600_000);
+        ds.setMaxLifetime(1_800_000);
+        ds.setLeakDetectionThreshold(60_000); // 커넥션 누수 감지
+        return ds;
+    }
+}
+```
+
+`leakDetectionThreshold`는 커넥션이 풀로 반납되지 않고 일정 시간 이상 점유되면 경고를 출력한다. 풀 크기를 충분히 늘려도 고갈이 발생한다면 커넥션 누수를 먼저 의심해야 한다.
+
+## 풀 고갈 증상과 진단
+
+| 증상 | 원인 가능성 |
+|------|-------------|
+| `HikariPool-1 - Connection is not available` | 풀 크기 부족 또는 누수 |
+| 응답 시간이 connection-timeout마다 급증 | 풀 고갈 대기 |
+| DB CPU 사용률이 100% | 풀 크기 과다 |
+| `max_connections exceeded` (DB 오류) | 애플리케이션 인스턴스 수 × 풀 크기 초과 |
+
+여러 애플리케이션 인스턴스가 동일한 DB에 연결될 경우, DB의 `max_connections`를 `인스턴스 수 × 풀 크기`로 계산해 초과하지 않도록 주의해야 한다.
+
+## 슬로우 쿼리와 풀 크기의 관계
+
+느린 쿼리 하나가 풀을 고갈시키는 패턴이 자주 발생한다.
+
+```
+상황: pool size = 10, 슬로우 쿼리 처리 시간 = 5초
+결과: 초당 2개 이상의 슬로우 쿼리 유입 → 풀 고갈
+```
+
+풀 크기를 늘리는 대신 슬로우 쿼리를 먼저 최적화하는 것이 근본 해결책이다. 풀 크기 증가는 증상을 잠시 숨길 뿐이다.
+
+## 모니터링 지표
+
+```java
+HikariPoolMXBean poolMXBean = dataSource.getHikariPoolMXBean();
+
+int activeConnections = poolMXBean.getActiveConnections();
+int idleConnections   = poolMXBean.getIdleConnections();
+int totalConnections  = poolMXBean.getTotalConnections();
+int waitingThreads    = poolMXBean.getThreadsAwaitingConnection();
+```
+
+Prometheus와 Micrometer를 함께 쓰면 `hikaricp_connections_active`, `hikaricp_connections_pending` 같은 메트릭을 Grafana에서 시각화할 수 있다.
+
+적정 풀 크기는 CPU 코어 수, I/O 대기 비율, 동시 요청 수를 함께 고려해 계산하고, 슬로우 쿼리와 커넥션 누수를 먼저 제거한 후 측정 기반으로 조정하는 것이 올바른 접근이다.
