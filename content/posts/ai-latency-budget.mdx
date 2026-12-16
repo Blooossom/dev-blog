@@ -1,0 +1,275 @@
+---
+title: AI 기능의 Latency Budget — 어디서 시간이 사라지는가
+date: '2026-12-16'
+category: AI
+tags:
+  - LLM
+  - Latency
+  - Performance
+  - AI Engineering
+summary: >-
+  AI 기능의 latency budget은 모델 추론, tool call, retrieval, 후처리 중 어디에서 주로 소모될까.
+  각 단계의 비용 구조를 이해하고, 사용자가 체감하는 응답 속도를 개선하는 실질적인 최적화 전략을 살펴본다.
+thumbnail: /thumbnails/ai-latency-budget.svg
+---
+
+AI 기능의 latency budget은 모델 추론, tool call, retrieval, 후처리 중 어디에서 주로 소모될까? 단순한 LLM 호출처럼 보이는 AI 기능도 내부를 열어보면 여러 단계의 지연이 중첩된다. 각 단계가 얼마나 걸리는지 모른 채 "모델이 느려"라고 단정하면 최적화 방향을 완전히 잘못 잡을 수 있다.
+
+## AI 기능의 Latency 단계 분해
+
+```
+사용자 요청
+   │
+   ▼
+[1] Input 처리 (토큰화, 프리필)
+   │
+   ▼
+[2] Retrieval (RAG / 벡터 검색)
+   │
+   ▼
+[3] LLM 추론 (TTFT + 스트리밍)
+   │
+   ▼
+[4] Tool Call 실행 (필요 시 반복)
+   │
+   ▼
+[5] 후처리 (파싱, 검증, 포맷)
+   │
+   ▼
+사용자 응답
+```
+
+각 단계의 비용 범위는 대략 다음과 같다.
+
+| 단계 | 일반적 소요 시간 | 주요 병목 원인 |
+|------|----------------|----------------|
+| Input 처리 | 10–50ms | 긴 system prompt, 대형 context |
+| Retrieval | 50–300ms | 벡터 DB 응답, reranker 추가 |
+| LLM 추론 | 500ms–10s+ | 모델 크기, 출력 길이, provider 큐 |
+| Tool Call | 100ms–5s (반복 가능) | 외부 API, DB 쿼리, 계산 비용 |
+| 후처리 | 5–50ms | JSON 파싱, 스키마 검증 |
+
+## 단계별 비용 분석
+
+### 1. LLM 추론 — TTFT vs TPOT
+
+LLM 추론 지연은 두 개로 나뉜다.
+
+- **TTFT (Time To First Token)**: 첫 토큰이 나오기까지의 대기 시간. 프리필(입력 처리) 단계.
+- **TPOT (Time Per Output Token)**: 이후 토큰 하나씩 생성하는 속도.
+
+```
+총 추론 시간 ≈ TTFT + (출력 토큰 수 × TPOT)
+```
+
+긴 system prompt나 RAG context를 포함할수록 TTFT가 길어진다. 출력이 길수록 TPOT의 누적이 커진다.
+
+```python
+import time
+import anthropic
+
+client = anthropic.Anthropic()
+
+start = time.time()
+first_token_time = None
+
+with client.messages.stream(
+    model="claude-sonnet-4-6",
+    max_tokens=1024,
+    messages=[{"role": "user", "content": user_input}],
+    system=system_prompt,
+) as stream:
+    for text in stream.text_stream:
+        if first_token_time is None:
+            first_token_time = time.time()
+            ttft = first_token_time - start
+            print(f"TTFT: {ttft:.3f}s")
+
+total = time.time() - start
+print(f"Total: {total:.3f}s")
+```
+
+### 2. Tool Call — 반복의 함정
+
+Tool call은 한 번이 아니라 여러 번 발생할 수 있다.
+
+```
+LLM 추론 → tool_use 결정 → 도구 실행 → 결과 주입 → LLM 재추론 → (반복)
+```
+
+각 사이클이 500ms 이상이면, 3회 tool call만으로도 2초 이상 추가 지연이 발생한다.
+
+```python
+# tool call 횟수와 latency 추적
+tool_calls = []
+iteration = 0
+
+while True:
+    iteration += 1
+    t0 = time.time()
+    
+    response = client.messages.create(
+        model="claude-sonnet-4-6",
+        max_tokens=1024,
+        tools=tools,
+        messages=messages,
+    )
+    
+    llm_latency = time.time() - t0
+    
+    if response.stop_reason != "tool_use":
+        break
+    
+    # 도구 실행
+    for block in response.content:
+        if block.type == "tool_use":
+            t1 = time.time()
+            result = execute_tool(block.name, block.input)
+            tool_latency = time.time() - t1
+            tool_calls.append({
+                "tool": block.name,
+                "llm_ms": llm_latency * 1000,
+                "tool_ms": tool_latency * 1000,
+            })
+    
+    messages = update_messages(messages, response, results)
+
+print(f"Total iterations: {iteration}")
+print(f"Tool calls: {tool_calls}")
+```
+
+### 3. Retrieval — 종종 과소평가되는 비용
+
+RAG에서 retrieval은 "빠른 검색"이라고 생각하기 쉽지만 실제로는 아니다.
+
+```
+벡터 임베딩 생성: 50–150ms
+벡터 검색 (ANN): 20–100ms
+Reranker 모델: 100–500ms  ← 여기서 많이 놀람
+결과 직렬화: 5–20ms
+```
+
+Reranker를 추가했을 때 품질은 올라가지만 latency가 300–500ms 증가하는 경우가 흔하다.
+
+```python
+import time
+from some_vector_db import VectorStore
+from some_reranker import Reranker
+
+store = VectorStore(...)
+reranker = Reranker(...)
+
+query = "..."
+
+t0 = time.time()
+# 1단계: 벡터 검색 (top-k 많이 가져옴)
+candidates = store.search(query, top_k=20)
+search_ms = (time.time() - t0) * 1000
+
+t1 = time.time()
+# 2단계: reranker로 정렬
+ranked = reranker.rerank(query, candidates, top_n=5)
+rerank_ms = (time.time() - t1) * 1000
+
+print(f"Vector search: {search_ms:.0f}ms")
+print(f"Reranking: {rerank_ms:.0f}ms")
+```
+
+## Latency Budget 측정 방법
+
+사용자가 느끼는 전체 latency를 측정할 때는 단계별로 타임스탬프를 찍어야 한다.
+
+```python
+from dataclasses import dataclass, field
+import time
+
+@dataclass
+class LatencyBudget:
+    request_start: float = field(default_factory=time.time)
+    retrieval_start: float = 0.0
+    retrieval_end: float = 0.0
+    llm_start: float = 0.0
+    first_token: float = 0.0
+    llm_end: float = 0.0
+    postprocess_end: float = 0.0
+    
+    def report(self) -> dict:
+        return {
+            "retrieval_ms": (self.retrieval_end - self.retrieval_start) * 1000,
+            "ttft_ms": (self.first_token - self.llm_start) * 1000,
+            "generation_ms": (self.llm_end - self.first_token) * 1000,
+            "postprocess_ms": (self.postprocess_end - self.llm_end) * 1000,
+            "total_ms": (self.postprocess_end - self.request_start) * 1000,
+        }
+```
+
+이 데이터를 쌓으면 "평균적으로 어떤 단계가 얼마나 차지하는가"를 파악할 수 있다.
+
+## 최적화 전략
+
+### TTFT 개선 — System Prompt 최적화
+
+긴 system prompt는 TTFT를 직접 늘린다. Prompt Caching을 활용하면 반복되는 system prompt의 처리 비용을 크게 줄일 수 있다.
+
+```python
+# Prompt Caching 활용 (Anthropic API)
+response = client.messages.create(
+    model="claude-sonnet-4-6",
+    max_tokens=1024,
+    system=[
+        {
+            "type": "text",
+            "text": long_system_prompt,
+            "cache_control": {"type": "ephemeral"},  # 캐시 처리
+        }
+    ],
+    messages=messages,
+)
+```
+
+### Tool Call 횟수 감소
+
+병렬 tool call을 지원하는 모델이라면 순차 실행 대신 병렬 실행으로 사이클 수를 줄인다.
+
+```python
+# 여러 도구를 순차가 아닌 병렬로 처리
+import asyncio
+
+async def execute_tools_parallel(tool_calls):
+    tasks = [execute_tool_async(tc.name, tc.input) for tc in tool_calls]
+    results = await asyncio.gather(*tasks)
+    return results
+```
+
+### Streaming으로 체감 latency 개선
+
+실제 처리 시간이 같아도 스트리밍이 사용자 체감을 크게 개선한다.
+
+```
+스트리밍 없음: [===== 3초 대기 =====] → 텍스트 전체 출력
+스트리밍 있음: 0.5초 → 첫 단어 → 계속 흘러오는 텍스트
+```
+
+### Retrieval 최적화
+
+```
+캐싱 가능한 쿼리: semantic cache 적용 (유사 질문 재사용)
+Reranker 조건부 적용: 단순 조회는 벡터 검색만, 복잡한 질문만 reranker
+top-k 조절: 품질 손실 없이 reranker 입력 줄이기
+```
+
+## 어디에 budget을 쓸 것인가
+
+제품별로 latency budget 배분이 달라야 한다.
+
+```
+실시간 채팅: TTFT 최소화 우선 → streaming 필수, retrieval은 경량화
+보고서 생성: 총 시간보다 품질 우선 → reranker 적극 활용, tool call 허용
+코드 자동완성: TTFT 500ms 이내 → 가벼운 모델, 짧은 context
+```
+
+latency는 기능이 아니라 제품의 "느낌"을 결정한다. 사용자가 "AI가 느리다"고 느끼는 순간 신뢰도가 떨어지기 시작한다.
+
+---
+
+AI 기능의 latency는 모델 추론 하나의 문제가 아니라 **retrieval, tool call, 후처리까지 포함한 전체 파이프라인의 합산 비용**이다. 각 단계를 측정하고 병목을 찾는 것이 최적화의 출발점이며, streaming으로 체감 지연을 줄이는 것이 대부분의 제품에서 가장 먼저 해볼 수 있는 개선이다.
