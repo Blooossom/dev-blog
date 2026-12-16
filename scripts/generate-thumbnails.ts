@@ -650,6 +650,9 @@ const POST_CONFIGS: Record<string, PostConfig> = {
   'db-connection-pool-sizing':               { pattern: 'gauge',   colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
   'frontend-state-types':                    { pattern: 'layers',  colors: { bg1: '#1a1033', bg2: '#3b1f7a', accent: '#c4b5fd', accent2: '#e9d5ff' } },
   'react-controlled-uncontrolled':           { pattern: 'browser', colors: { bg1: '#1a1033', bg2: '#3b1f7a', accent: '#c4b5fd', accent2: '#e9d5ff' } },
+  'atomic-design':                           { pattern: 'layers',  colors: { bg1: '#1a1033', bg2: '#3b1f7a', accent: '#c4b5fd', accent2: '#e9d5ff' } },
+  'ai-latency-budget':                       { pattern: 'gauge',   colors: { bg1: '#1a0730', bg2: '#4a1070', accent: '#f0abfc', accent2: '#fae8ff' } },
+  'db-optimizer-statistics':                 { pattern: 'chart',   colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
 }
 
 // ── Title wrapping ───────────────────────────────────────────────────────────
