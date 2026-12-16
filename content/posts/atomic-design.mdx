@@ -1,0 +1,281 @@
+---
+title: Atomic Design — 컴포넌트 계층 모델의 실체
+date: '2026-12-16'
+category: Frontend
+tags:
+  - React
+  - Atomic Design
+  - Design System
+  - Component Architecture
+summary: >-
+  Atomic Design은 단순히 컴포넌트를 잘게 나누는 규칙이 아니라, 디자인 시스템과 제품 화면 사이의 계층 모델이다.
+  atoms, molecules, organisms, templates, pages 다섯 단계가 각각 어떤 책임을 갖는지, 그리고
+  실제 React 프로젝트에서 이 모델을 어떻게 적용하고 어떤 한계를 인식해야 하는지 살펴본다.
+thumbnail: /thumbnails/atomic-design.svg
+---
+
+atomic design은 컴포넌트를 잘게 나누는 규칙일까, 디자인 시스템과 제품 화면 사이의 계층 모델일까? Brad Frost가 제안한 Atomic Design은 UI를 화학의 원소 주기율처럼 계층화하는 사고방식이다. 단순히 "작은 컴포넌트를 만들자"는 것이 아니라, **재사용 가능한 디자인 언어와 맥락이 있는 제품 화면을 어떻게 연결할 것인가**에 대한 답변이다.
+
+## Atomic Design 5계층
+
+```
+Atoms → Molecules → Organisms → Templates → Pages
+```
+
+| 계층 | 의미 | 예시 |
+|------|------|------|
+| Atoms | 더 이상 분리할 수 없는 UI 원소 | Button, Input, Label, Icon |
+| Molecules | 원소가 조합된 단순 단위 | SearchBar (Input + Button), FormField (Label + Input) |
+| Organisms | 맥락이 있는 UI 섹션 | Header, ProductCard, CommentThread |
+| Templates | 레이아웃 구조, 콘텐츠 없음 | PageLayout, TwoColumnTemplate |
+| Pages | 실제 데이터가 채워진 화면 | HomePage, ProductDetailPage |
+
+### Atoms — 최소 단위
+
+Atom은 프롭 외에 외부 의존성이 없어야 한다. 비즈니스 로직이나 API 호출을 포함하면 더 이상 Atom이 아니다.
+
+```tsx
+// Atom: 외부 의존성 없이 props만으로 동작
+interface ButtonProps {
+  variant: 'primary' | 'secondary' | 'ghost'
+  size: 'sm' | 'md' | 'lg'
+  disabled?: boolean
+  onClick?: () => void
+  children: React.ReactNode
+}
+
+export const Button = ({ variant, size, disabled, onClick, children }: ButtonProps) => (
+  <button
+    className={`btn btn--${variant} btn--${size}`}
+    disabled={disabled}
+    onClick={onClick}
+  >
+    {children}
+  </button>
+)
+```
+
+### Molecules — 조합의 단위
+
+Molecule은 Atom들을 조합해 하나의 기능 단위를 만든다. 아직 비즈니스 도메인을 모른다.
+
+```tsx
+// Molecule: Atom들의 조합, 도메인 무관
+interface SearchBarProps {
+  value: string
+  onChange: (v: string) => void
+  onSearch: () => void
+  placeholder?: string
+}
+
+export const SearchBar = ({ value, onChange, onSearch, placeholder }: SearchBarProps) => (
+  <div className="search-bar">
+    <Input value={value} onChange={onChange} placeholder={placeholder} />
+    <Button variant="primary" size="md" onClick={onSearch}>검색</Button>
+  </div>
+)
+```
+
+### Organisms — 도메인 맥락이 등장하는 지점
+
+Organism은 비즈니스 도메인을 처음 인식한다. "상품 카드", "댓글 목록"처럼 제품 맥락이 붙는다.
+
+```tsx
+// Organism: 도메인 맥락 보유, 필요 시 상태 관리
+interface ProductCardProps {
+  product: {
+    id: string
+    name: string
+    price: number
+    imageUrl: string
+    rating: number
+  }
+  onAddToCart: (id: string) => void
+}
+
+export const ProductCard = ({ product, onAddToCart }: ProductCardProps) => {
+  const [isWished, setIsWished] = useState(false)
+
+  return (
+    <article className="product-card">
+      <img src={product.imageUrl} alt={product.name} />
+      <h3>{product.name}</h3>
+      <PriceDisplay price={product.price} />
+      <StarRating rating={product.rating} />
+      <Button variant="primary" size="md" onClick={() => onAddToCart(product.id)}>
+        장바구니 담기
+      </Button>
+    </article>
+  )
+}
+```
+
+### Templates — 레이아웃의 뼈대
+
+Template는 콘텐츠가 없는 순수 레이아웃이다. 어떤 데이터가 올지 모르지만 위치와 구조는 정의한다.
+
+```tsx
+// Template: 레이아웃만, 실제 데이터 없음
+interface TwoColumnLayoutProps {
+  sidebar: React.ReactNode
+  main: React.ReactNode
+  header: React.ReactNode
+}
+
+export const TwoColumnLayout = ({ sidebar, main, header }: TwoColumnLayoutProps) => (
+  <div className="layout">
+    <header className="layout__header">{header}</header>
+    <div className="layout__body">
+      <aside className="layout__sidebar">{sidebar}</aside>
+      <main className="layout__main">{main}</main>
+    </div>
+  </div>
+)
+```
+
+### Pages — 실제 화면
+
+Page는 실제 데이터를 가져와 Template에 채워 넣는 계층이다. 여기서 API 호출, 라우팅, 전역 상태 연결이 이뤄진다.
+
+```tsx
+// Page: 데이터 패칭, Template에 조립
+export const ProductListPage = () => {
+  const { data: products } = useProducts()
+  const { data: categories } = useCategories()
+  const { addToCart } = useCart()
+
+  return (
+    <TwoColumnLayout
+      header={<SiteHeader />}
+      sidebar={<CategoryNav categories={categories} />}
+      main={
+        <ProductGrid
+          products={products}
+          onAddToCart={addToCart}
+        />
+      }
+    />
+  )
+}
+```
+
+## 실전 디렉토리 구조
+
+```
+src/
+├── components/
+│   ├── atoms/
+│   │   ├── Button/
+│   │   ├── Input/
+│   │   └── Badge/
+│   ├── molecules/
+│   │   ├── SearchBar/
+│   │   ├── FormField/
+│   │   └── Pagination/
+│   ├── organisms/
+│   │   ├── ProductCard/
+│   │   ├── CommentThread/
+│   │   └── CheckoutSummary/
+│   └── templates/
+│       ├── TwoColumnLayout/
+│       └── FullWidthLayout/
+└── pages/
+    ├── HomePage/
+    ├── ProductDetailPage/
+    └── CheckoutPage/
+```
+
+## Storybook과의 궁합
+
+Atomic Design의 진짜 가치는 Storybook과 함께 사용할 때 드러난다.
+
+```
+Atoms → 단독 스토리, 모든 variant 문서화
+Molecules → Atom 조합 검증
+Organisms → 도메인 시나리오별 스토리
+Templates → 레이아웃 반응형 검증
+```
+
+각 계층이 독립적으로 렌더링 가능하면 디자이너-개발자 협업 도구가 된다.
+
+## 흔한 오용 패턴
+
+### 1. 과도한 세분화
+
+```tsx
+// 잘못된 예: Atom 하나를 위한 폴더 구조가 오히려 복잡성 증가
+// TextAtom, ButtonAtom, IconAtom → 과도한 추상화
+
+// 맥락에 따라 Molecule에서 직접 HTML 요소를 쓰는 게 낫다
+export const FormField = ({ label, ...inputProps }: FormFieldProps) => (
+  <div>
+    <label>{label}</label>  {/* label 태그를 Atom으로 분리할 필요 없음 */}
+    <input {...inputProps} />
+  </div>
+)
+```
+
+### 2. Organism에 API 호출 직접 삽입
+
+```tsx
+// 피해야 할 패턴: Organism이 직접 데이터 패칭
+export const ProductCard = ({ productId }: { productId: string }) => {
+  const { data } = useFetch(`/api/products/${productId}`) // Organism에서 직접 패칭 — 재사용 어려움
+  ...
+}
+
+// 권장: 데이터를 위에서 내려주고 Organism은 표현만
+export const ProductCard = ({ product, onAddToCart }: ProductCardProps) => {
+  ...
+}
+```
+
+### 3. Template과 Page 경계 흐림
+
+Template은 레이아웃 뼈대만 담당해야 한다. 데이터 패칭 로직이 Template 안에 들어오면 재사용성이 급격히 낮아진다.
+
+## 계층을 꼭 5개 써야 할까?
+
+Atomic Design의 5계층은 권고안이지 강제 사항이 아니다. 소규모 프로젝트에서는 `components/`, `sections/`, `pages/` 3계층으로 단순화해도 핵심 원칙은 유지된다.
+
+```
+소규모:  components/ → sections/ → pages/
+중규모:  atoms/ → molecules/ → organisms/ → pages/
+대규모:  atoms/ → molecules/ → organisms/ → templates/ → pages/
+```
+
+중요한 것은 **재사용 가능한 단위**와 **맥락이 있는 조립 단위**를 분리하는 사고방식이지, 폴더 이름이 아니다.
+
+## Design Token과의 연결
+
+Atomic Design이 Design System의 "구조"라면, Design Token은 "재료"다.
+
+```ts
+// tokens.ts
+export const tokens = {
+  color: {
+    primary: '#3b82f6',
+    surface: '#ffffff',
+    text: {
+      primary: '#111827',
+      secondary: '#6b7280',
+    }
+  },
+  spacing: {
+    xs: '4px',
+    sm: '8px',
+    md: '16px',
+    lg: '24px',
+  },
+  typography: {
+    body: { fontSize: '16px', lineHeight: '1.5' },
+    heading: { fontSize: '24px', fontWeight: '700' },
+  }
+}
+```
+
+Atom은 토큰을 직접 참조하고, 상위 계층은 Atom을 통해 토큰을 간접 사용한다. 이 구조가 테마 변경이나 브랜드 갱신을 하나의 변경 지점으로 집중시킨다.
+
+---
+
+Atomic Design은 "컴포넌트를 나누는 규칙"이 아니라 **재사용 가능한 디자인 언어와 맥락 있는 제품 화면 사이의 계층 경계를 명확히 하는 사고 모델**이다. 각 계층의 책임을 지키는 것만으로도 대형 팀에서 발생하는 컴포넌트 중복과 불일관성 문제의 상당 부분이 해결된다.
