@@ -1,0 +1,199 @@
+---
+title: Raft 로그 복제와 일관성 보장
+date: '2026-12-17'
+category: Architecture
+tags:
+  - Raft
+  - 분산시스템
+  - 합의알고리즘
+  - 로그복제
+  - 일관성
+summary: >-
+  Raft의 log replication은 follower lag와 leader failover 상황에서 어떤 일관성 보장을 제공할까?
+  Raft가 강한 일관성을 달성하는 방식과, 그 한계를 함께 살펴본다.
+thumbnail: /thumbnails/raft-log-replication.svg
+---
+
+Raft의 log replication은 follower lag와 leader failover 상황에서 어떤 일관성 보장을 제공할까? 분산 시스템에서 여러 노드가 동일한 상태를 유지하려면 단순한 복제 이상의 합의 메커니즘이 필요하다.
+
+## Raft의 기본 구조
+
+Raft는 분산 합의 알고리즘으로, 클러스터를 하나의 leader와 여러 follower로 구성한다. 모든 쓰기 요청은 leader를 통해서만 처리되며, leader는 각 항목을 로그에 기록한 뒤 follower에게 복제를 요청한다.
+
+```
+Client → Leader
+           ├─ AppendEntries → Follower 1
+           ├─ AppendEntries → Follower 2
+           └─ AppendEntries → Follower 3
+                 ↓ (과반수 응답)
+           Commit → Apply to state machine
+```
+
+### 용어 정리
+
+| 용어 | 의미 |
+|------|------|
+| term | 리더 선출 단위. 단조 증가하는 논리적 시간 |
+| log entry | 클라이언트 명령 + term 번호 + 인덱스 |
+| commit index | 과반수가 복제 완료한 가장 큰 인덱스 |
+| apply | state machine에 실제로 반영하는 행위 |
+
+## 로그 복제 흐름
+
+1. 클라이언트가 leader에게 명령을 보낸다
+2. Leader가 로그에 항목을 추가한다 (uncommitted)
+3. 모든 follower에게 `AppendEntries` RPC를 병렬 전송한다
+4. **과반수(majority)** 로부터 성공 응답을 받으면 commit으로 표시한다
+5. Leader가 state machine에 명령을 적용하고 클라이언트에 응답한다
+6. 이후 `AppendEntries`(하트비트 포함)로 follower들에게 commit 정보를 전달한다
+
+```java
+// 의사 코드: leader의 로그 복제 처리
+public CompletableFuture<Void> replicateLog(LogEntry entry) {
+    log.append(entry);
+    
+    List<CompletableFuture<Boolean>> futures = followers.stream()
+        .map(follower -> sendAppendEntries(follower, entry))
+        .collect(toList());
+    
+    // 과반수 응답 대기
+    return waitForMajority(futures).thenRun(() -> {
+        commitIndex = entry.getIndex();
+        stateMachine.apply(entry);
+    });
+}
+```
+
+## Follower Lag 상황에서의 보장
+
+네트워크 지연이나 일시적 장애로 follower가 뒤처지는(lag) 상황은 흔하다.
+
+### 일관성이 깨지지 않는 이유
+
+- Leader는 commit 조건으로 **과반수 응답**만 요구한다
+- lag된 follower는 commit 결정에 영향을 주지 않는다
+- Leader는 각 follower마다 `nextIndex`를 추적하여 뒤처진 항목을 재전송한다
+
+```
+Leader Log:  [1][2][3][4][5]  commitIndex=5
+Follower 1:  [1][2][3][4][5]  (최신)
+Follower 2:  [1][2][3]        (lag, nextIndex=4부터 재전송)
+Follower 3:  [1][2][3][4][5]  (최신)
+
+과반수(Leader+F1+F3) 확보 → commit 가능
+```
+
+### nextIndex와 matchIndex
+
+Leader는 follower마다 두 가지 인덱스를 관리한다.
+
+| 변수 | 의미 | 초기값 |
+|------|------|--------|
+| `nextIndex[i]` | follower i에게 보낼 다음 인덱스 | lastLogIndex + 1 |
+| `matchIndex[i]` | follower i가 복제 확인한 가장 큰 인덱스 | 0 |
+
+Follower가 `AppendEntries`를 거부하면 leader는 `nextIndex`를 하나씩 줄여가며 일치점을 찾는다. 이를 **log consistency check**라 한다.
+
+## Leader Failover 상황에서의 보장
+
+Leader가 장애를 일으키면 새 leader 선출이 시작된다.
+
+### 선출 조건
+
+Raft는 가장 최신 로그를 가진 노드만 leader가 될 수 있도록 선출 조건을 제한한다.
+
+```
+투표 요청 시 비교:
+  후보자의 lastLogTerm > 투표자의 lastLogTerm → 투표 허용
+  후보자의 lastLogTerm == 투표자의 lastLogTerm
+      AND 후보자의 lastLogIndex >= 투표자의 lastLogIndex → 투표 허용
+  그 외 → 투표 거부
+```
+
+이 조건 덕분에 commit된 항목은 항상 새 leader에게 전달된다는 **Safety** 속성이 보장된다.
+
+### Uncommitted 항목의 처리
+
+Leader 장애 시점에 일부 follower에만 복제된 uncommitted 항목은 어떻게 될까?
+
+```
+시나리오:
+  Old Leader: [1][2][3][4(uncommitted)]
+  Follower A: [1][2][3][4]
+  Follower B: [1][2][3]
+  Follower C: [1][2][3]
+
+New leader 선출 → B 또는 C가 leader가 되면 항목 4는 덮어쓰여진다
+New leader 선출 → A가 leader가 되면 항목 4를 commit할 수도 있다
+```
+
+Raft는 이 경우 **이전 term의 항목을 직접 commit하지 않는다**. 새 leader는 현재 term의 새 항목을 commit할 때만 이전 항목도 함께 commit한다(간접 commit). 이는 Raft의 중요한 안전 장치다.
+
+## 일관성 모델
+
+Raft가 제공하는 일관성 수준은 **linearizability(선형화 가능성)**다.
+
+### Linearizability란?
+
+모든 연산이 어떤 순간에 원자적으로 실행된 것처럼 보이는 강한 일관성이다.
+
+```
+타임라인:
+  Client A: [write x=1]─────[read x]
+  Client B:        [read x]─────[write x=2]
+
+Linearizable 보장:
+  Client A의 read는 1 또는 2를 반환한다 (write x=2가 그 사이에 완료됐다면 2)
+  Client B의 read는 1을 반환한다 (write x=2 이전에 읽었으므로)
+```
+
+### Read 경로의 주의점
+
+단순히 leader에서 읽는다고 linearizability가 보장되지는 않는다. 네트워크 파티션으로 leader가 고립된 경우 stale read가 발생할 수 있다.
+
+이를 방지하려면:
+- **Lease read**: leader가 lease 기간 내에 있음을 확인 후 읽기 (clock skew 위험 존재)
+- **Read index**: 읽기 전 현재 commit index를 확인하고 그 이후에 읽기
+- **Log read**: 읽기 요청도 로그를 통해 처리 (성능 저하)
+
+```java
+// ReadIndex를 사용한 선형화 읽기 의사 코드
+public <T> T linearizableRead(Supplier<T> readOp) {
+    long readIndex = getCurrentCommitIndex(); // leader에게 현재 commitIndex 확인
+    waitUntilApplied(readIndex);              // state machine이 readIndex까지 apply할 때까지 대기
+    return readOp.get();                      // 안전한 읽기 수행
+}
+```
+
+## 가용성과 일관성의 트레이드오프
+
+Raft는 CAP 정리에서 **CP(Consistency + Partition tolerance)** 시스템에 해당한다.
+
+| 상황 | 동작 |
+|------|------|
+| 과반수 노드 정상 | 쓰기/읽기 모두 가능 |
+| 과반수 미달 (파티션) | 쓰기 중단, 가용성 포기 |
+| Follower만 고립 | 클러스터 계속 동작 |
+| Leader 고립 | 새 leader 선출 후 재개 (짧은 중단) |
+
+5노드 클러스터라면 2노드까지 장애를 허용한다. 3노드라면 1노드 장애까지만 허용된다.
+
+## 실제 구현 시 고려사항
+
+### Election timeout 설정
+
+Election timeout이 너무 짧으면 불필요한 leader 선출이 발생하고, 너무 길면 failover 시간이 늘어난다. 일반적으로 150~300ms, heartbeat interval의 10배 이상으로 설정한다.
+
+### Log compaction (Snapshot)
+
+로그가 무한히 쌓이지 않도록 주기적으로 state machine의 스냅샷을 찍고 이전 로그를 압축한다. Lag이 심한 follower는 로그 재전송 대신 스냅샷을 받아 빠르게 복구할 수 있다.
+
+```
+Before compaction:
+  Log: [1][2][3][4][5][6][7][8][9][10]
+
+After snapshot at index 7:
+  Snapshot(state@7) + Log: [8][9][10]
+```
+
+Raft의 로그 복제는 과반수 커밋과 선출 조건의 결합으로 강한 일관성을 달성하며, follower lag는 가용성에만 영향을 줄 뿐 커밋된 데이터의 정합성을 해치지 않는다.
