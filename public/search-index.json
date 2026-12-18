@@ -4387,6 +4387,21 @@
     "date": "2026-05-30"
   },
   {
+    "slug": "unique-constraint-vs-app-check",
+    "title": "중복 체크는 애플리케이션보다 unique constraint가 강하다",
+    "category": "Backend",
+    "tags": [
+      "Database",
+      "Unique Constraint",
+      "동시성",
+      "Spring",
+      "JPA"
+    ],
+    "summary": "unique constraint는 애플리케이션 중복 체크보다 어떤 동시성 상황에서 더 강력할까요? 확인 후 삽입 패턴의 경쟁 조건을 짚고, DB 제약과 예외 처리로 중복을 막는 방법을 정리합니다.",
+    "body": "unique constraint는 애플리케이션 중복 체크보다 어떤 동시성 상황에서 더 강력할까? 결론부터 말하면, 여러 요청이나 여러 서버 인스턴스가 동시에 같은 값을 넣으려는 모든 상황에서 DB 제약이 유일한 최종 방어선이다. 애플리케이션 체크는 \"확인\"과 \"삽입\" 사이의 틈을 막지 못한다.\n\n   확인 후 삽입 check-then-act 의 경쟁 조건\n\n   java\npublic void signUp String email  {\n    if  userRepository.existsByEmail email   {   // 1. 확인\n        throw new DuplicateEmailException  ;\n    }\n    userRepository.save new User email  ;        // 2. 삽입\n}\n   \n\n두 요청이 거의 동시에 들어오면 다음과 같이 인터리빙된다.\n\n   \n요청 A: exists email  -  false\n요청 B: exists email  -  false\n요청 A: insert        -  성공\n요청 B: insert        -  성공  중복 발생 \n   \n\nREAD COMMITTED나 REPEATABLE READ 수준에서도 존재하지 않는 행은 읽기 시점에 보이지 않으므로 이 틈은 막히지 않는다. 트랜잭션 안에 넣어도 마찬가지다.\n\n   애플리케이션 수준 방어가 실패하는 상황\n\n| 상황 | 애플리케이션 체크 | unique constraint |\n|------|------------------|-------------------|\n| 더블 클릭, 재시도 | 틈이 생길 수 있음 | 안전 |\n| 서버 여러 대 | JVM 락이 공유되지 않음 | 안전 |\n| 배치와 API 동시 실행 | 서로의 존재를 모름 | 안전 |\n| 직접 SQL, 다른 서비스의 쓰기 | 우회 가능 | 안전 |\n| 버그가 있는 코드 경로 | 체크 누락 가능 | 안전 |\n\nsynchronized나 JVM 락은 단일 프로세스에서만 의미가 있다. 분산 락은 비용이 크고 락 만료 같은 별도 문제를 만든다. 반면 unique 인덱스는 저장 엔진이 삽입 시점에 원자적으로 검사한다.\n\n   unique constraint 적용과 예외 처리\n\n   java\n@Entity\n@Table uniqueConstraints = @UniqueConstraint \n    name = \"uk user email\", columnNames = \"email\"  \npublic class User {\n    @Id @GeneratedValue\n    private Long id;\n    private String email;\n}\n   \n\n   java\n@Transactional\npublic void signUp String email  {\n    try {\n        userRepository.saveAndFlush new User email  ;\n    } catch  DataIntegrityViolationException e  {\n        throw new DuplicateEmailException email ;\n    }\n}\n   \n\n주의할 점은 flush 시점이다. save만 호출하면 예외가 커밋 시점에 터져 try 블록 밖에서 발생할 수 있으므로 saveAndFlush로 즉시 검증한다. 또한 예외 발생 후 해당 트랜잭션은 롤백 대상이므로 같은 트랜잭션에서 계속 작업하지 않는다.\n\n   사전 체크는 필요 없을까\n\n사전 체크는 사용자에게 친절한 메시지를 빠르게 주는 용도로는 유용하다. 하지만 정합성은 제약에 맡기고, 체크는 UX 최적화로만 둔다.\n\n| 역할 | 담당 |\n|------|------|\n| 정합성 보장 | unique constraint |\n| 친절한 사전 안내 | 애플리케이션 체크 |\n| 충돌 시 처리 | 예외를 도메인 오류로 변환 |\n\n   실무 팁\n\n- soft delete를 쓴다면 삭제된 행까지 unique 대상인지 설계한다. 부분 인덱스 PostgreSQL 나 삭제 시각 컬럼을 포함한 복합 unique를 고려한다.\n- NULL은 DB마다 중복 허용 여부가 다르므로 확인한다.\n- upsert가 필요하면 INSERT ON CONFLICT PostgreSQL 나 ON DUPLICATE KEY UPDATE MySQL 로 확인과 삽입을 한 문장에 합친다.\n- 복합 unique는 컬럼 순서가 곧 인덱스 순서이므로 조회 패턴과 함께 설계한다.\n\n   정리\n\n동시성 환경에서 중복 방지의 진실은 항상 DB에 있어야 한다. 애플리케이션 체크는 친절한 안내일 뿐이고, 유일성의 보장은 unique constraint와 그 위반 예외를 처리하는 코드로 완성된다.",
+    "date": "2026-12-18"
+  },
+  {
     "slug": "unit-of-work-pattern",
     "title": "Unit of Work 패턴 — 트랜잭션 경계와 변경 추적을 함께 다루는 방법",
     "category": "Architecture",
