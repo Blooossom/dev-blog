@@ -3085,6 +3085,21 @@
     "date": "2026-05-10"
   },
   {
+    "slug": "quorum-read-write-clock-skew",
+    "title": "Quorum 읽기/쓰기와 clock skew의 한계",
+    "category": "Architecture",
+    "tags": [
+      "Quorum",
+      "분산시스템",
+      "일관성",
+      "Clock Skew",
+      "Cassandra"
+    ],
+    "summary": "quorum read/write의 R + W가 N보다 크다는 조건이 어떤 정합성을 보장하는지, 그리고 clock skew와 last-write-wins 환경에서 어떤 한계가 드러나는지 정리합니다.",
+    "body": "quorum read/write에서  R + W   N  조건은 어떤 정합성 기대를 만들고, clock skew에는 어떤 한계가 있을까요? 복제본이 여러 개인 저장소에서는 모든 노드가 항상 같은 값을 갖지 않기 때문에, 읽기와 쓰기가 어떤 노드 집합에 도달해야 최신 값을 볼 수 있는지 약속이 필요합니다. quorum은 그 약속을 숫자 하나로 표현한 방식입니다.\n\n   R + W가 N보다 크다는 조건의 의미\n\nN은 복제본 수, W는 쓰기 성공으로 인정하는 응답 수, R은 읽기 때 응답을 기다리는 노드 수입니다. R과 W의 합이 N보다 크면 어떤 읽기 집합과 쓰기 집합도 최소 한 노드는 겹칩니다.\n\n   \nN = 3, W = 2, R = 2   R + W = 4, 크다 N = 3 \n\n쓰기:  A ✔   B ✔   C ✘    ← A, B에 새 값 v2\n읽기:  B ✔   C ✔          ← B가 겹침 → v2를 볼 수 있음\n   \n\n겹치는 노드가 최신 값을 가지고 있으므로, 읽기 응답 중 가장 새로운 버전을 고르면 최신 쓰기를 놓치지 않습니다.\n\n    설정별 특성\n\n| 설정  N=3  | 특성 |\n|-----------|------|\n| W=3, R=1 | 읽기 빠름, 쓰기는 노드 하나만 죽어도 실패 |\n| W=1, R=3 | 쓰기 빠름, 읽기가 느리고 가용성 낮음 |\n| W=2, R=2 | 균형형, 노드 하나 장애 허용 |\n| W=1, R=1 | 겹침 보장 없음, 최종적 일관성만 기대 |\n\n   이 조건이 보장하지 않는 것\n\n겹침 보장은 \"최신 값이 읽기 집합에 포함된다\"는 뜻일 뿐 선형화 가능성 linearizability 을 뜻하지 않습니다.\n\n- 쓰기가 일부 노드에만 반영된 채 실패하면, 실패한 쓰기가 나중에 읽힐 수 있습니다.\n- sloppy quorum과 hinted handoff를 쓰면 겹침 보장이 깨집니다.\n- 동시 쓰기가 일어나면 어떤 값이 최신인지 판단할 기준이 따로 필요합니다.\n- 읽기 중에 진행되는 쓰기는 노드마다 서로 다른 시점에 보일 수 있습니다.\n\n   최신 값은 누가 판단하는가\n\n읽기 응답이 서로 다르면 클라이언트나 코디네이터가 버전을 비교해야 합니다. 이때 쓰이는 기준이 타임스탬프이면 clock skew가 문제가 됩니다.\n\n   \n노드 A 시계: 12:00:05  5초 빠름 \n노드 B 시계: 12:00:00  정확 \n\nt=0  클라이언트 1 -  A 경유 쓰기 value=X, ts=12:00:05\nt=1  클라이언트 2 -  B 경유 쓰기 value=Y, ts=12:00:01    실제로는 더 나중 \n\nlast-write-wins 결과: ts가 큰 X가 승리 → 나중에 쓴 Y가 사라짐\n   \n\nquorum 조건을 만족해도 버전 비교 기준이 틀리면 정합성은 깨집니다.\n\n    대응 방법\n\n| 방법 | 설명 | 한계 |\n|------|------|------|\n| NTP 동기화 | skew를 수 ms 수준으로 축소 | 0이 되지는 않음 |\n| Logical clock, version vector | 인과 관계로 순서 판단 | 동시 쓰기는 충돌로 남음 |\n| 서버 측 타임스탬프 | 클라이언트 시계 의존 제거 | 서버 간 skew는 남음 |\n| TrueTime 같은 오차 구간 API | 불확실성을 명시하고 대기 | 전용 하드웨어와 지연 필요 |\n| 조건부 쓰기 CAS, LWT  | 합의 기반 순서 확정 | 지연과 비용 증가 |\n\n   코드로 보는 quorum 읽기 해결\n\n   typescript\ntype Versioned<T  = { value: T; version: number; nodeId: string }\n\nasync function quorumRead<T  \n  replicas: Replica<T   ,\n  r: number,\n : Promise<Versioned<T   {\n  const responses = await collect replicas.map  n  =  n.read   , r \n  const latest = responses.reduce  a, b  =   b.version   a.version ? b : a  \n\n  // read repair: 뒤처진 노드에 최신 값을 비동기로 전파\n  responses\n    .filter  x  =  x.version < latest.version \n    .forEach  x  =  replicaOf x.nodeId .write latest  \n\n  return latest\n}\n   \n\nversion에 벽시계 시간을 쓰면 skew의 영향을 받고, 단조 증가하는 논리 버전이나 합의로 발급한 번호를 쓰면 영향이 줄어듭니다. read repair는 시간이 지나며 복제본을 수렴시키지만 읽기 시점의 정합성 자체를 보장하지는 않습니다.\n\n   실무 체크리스트\n\n- 강한 일관성이 필요한 경로에는 quorum만 믿지 말고 CAS나 합의 기반 쓰기를 사용합니다.\n- last-write-wins를 쓴다면 덮어써도 되는 데이터인지 먼저 따집니다.\n- 장애 시 sloppy quorum이 켜져 있는지 확인합니다.\n- 시계 오차를 모니터링하고 임계값을 넘으면 경보를 보냅니다.\n\nR + W가 N보다 크다는 조건은 읽기와 쓰기가 반드시 만난다는 사실만 보장하며, 무엇이 최신인지는 별개의 문제입니다. 버전 판단 기준이 벽시계에 의존하는 순간 clock skew가 정합성의 약점이 되므로, 순서는 시간이 아니라 인과와 합의로 정해야 합니다.",
+    "date": "2026-12-19"
+  },
+  {
     "slug": "raft-log-replication",
     "title": "Raft 로그 복제와 일관성 보장",
     "category": "Architecture",
