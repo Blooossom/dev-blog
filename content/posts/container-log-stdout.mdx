@@ -1,0 +1,85 @@
+---
+title: 컨테이너 로그, 파일 대신 stdout으로 보내야 하는 이유
+date: '2026-12-20'
+category: DevOps
+tags:
+  - Docker
+  - 로그
+  - stdout
+  - 컨테이너 운영
+  - 12-Factor
+summary: >-
+  컨테이너 로그를 파일에 직접 쓰는 방식과 stdout/stderr로 보내는 방식은 수집, 용량 관리, 장애 대응에서 큰 차이를 만든다. 로그 드라이버와 로테이션, 수집 파이프라인 관점에서 두 방식을 비교한다.
+thumbnail: /thumbnails/container-log-stdout.svg
+---
+
+컨테이너 로그를 파일에 직접 쓰는 방식과 stdout/stderr로 보내는 방식은 운영에서 어떤 차이가 있을까? 컨테이너는 언제든 죽고 다시 만들어지는 일회용 단위라서, 로그를 어디에 남기느냐가 장애 분석 가능 여부를 좌우한다.
+
+## 두 방식의 동작 차이
+
+### stdout/stderr 방식
+
+애플리케이션은 표준 출력에만 쓰고, 컨테이너 런타임이 이를 받아 로그 드라이버로 넘긴다.
+
+```
+App ──stdout──▶ Container Runtime ──▶ Log Driver ──▶ 수집기(Fluent Bit 등) ──▶ 저장소
+```
+
+### 파일 직접 쓰기 방식
+
+애플리케이션이 컨테이너 내부 파일시스템에 로그 파일을 만든다.
+
+```
+App ──write──▶ /var/log/app.log (writable layer) ──▶ ??? (별도 사이드카/볼륨 필요)
+```
+
+## 운영 관점 비교
+
+| 항목 | stdout/stderr | 파일 직접 쓰기 |
+|------|---------------|----------------|
+| 수집 | 런타임/오케스트레이터가 표준 경로로 수집 | 볼륨 마운트나 사이드카 필요 |
+| 컨테이너 삭제 시 | 드라이버가 수집한 로그는 보존 | writable layer와 함께 소실 |
+| 용량 관리 | 드라이버 옵션으로 로테이션 | 앱이 직접 로테이션 구현 |
+| 디스크 영향 | 호스트 로그 경로에 집중 | 컨테이너 레이어가 비대해짐 |
+| kubectl logs, docker logs | 바로 조회 가능 | 조회 불가, exec 접속 필요 |
+| 성능 | 드라이버 병목 가능 | 로컬 쓰기라 빠를 수 있음 |
+
+## 로테이션 설정을 빼먹으면 생기는 일
+
+stdout 방식도 기본 json-file 드라이버는 로테이션이 없다. 로그가 쌓이면 호스트 디스크를 채운다.
+
+```yaml
+services:
+  api:
+    image: my-api:1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+```
+
+## 애플리케이션 설정 예시
+
+Spring Boot라면 콘솔 어펜더만 두고 JSON 형식으로 출력하면 수집기가 파싱하기 쉽다.
+
+```xml
+<configuration>
+  <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder class="net.logstash.logback.encoder.LogstashEncoder"/>
+  </appender>
+  <root level="INFO">
+    <appender-ref ref="STDOUT"/>
+  </root>
+</configuration>
+```
+
+## 파일 로그가 필요한 경우
+
+- 레거시 앱이 stdout 출력을 지원하지 않을 때
+- 감사 로그처럼 별도 보존 정책이 필요할 때
+- 이 경우에도 파일 대신 심볼릭 링크로 stdout에 연결하거나, 사이드카가 파일을 읽어 stdout으로 재출력하는 구성을 쓴다
+
+## 정리
+
+로그는 애플리케이션이 저장하는 대상이 아니라 이벤트 스트림으로 내보내는 대상이며, 저장과 수집은 플랫폼이 맡아야 한다. stdout으로 출력하되 로그 드라이버의 로테이션 설정까지 함께 챙기는 것이 컨테이너 로그 운영의 기본이다.
