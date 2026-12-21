@@ -1,0 +1,89 @@
+---
+title: Pod Disruption Budget — 노드 교체와 배포 중 가용성 지키기
+date: '2026-12-21'
+category: DevOps
+tags:
+  - Kubernetes
+  - PDB
+  - 가용성
+  - 노드 드레인
+  - 배포
+summary: >-
+  Pod Disruption Budget이 노드 교체나 배포 중 자발적 중단에서 최소 가용 Pod 수를 어떻게 보장하는지 설명합니다. minAvailable과 maxUnavailable 설정, 흔한 실수를 함께 정리합니다.
+thumbnail: /thumbnails/pod-disruption-budget.svg
+---
+
+Pod disruption budget은 노드 교체나 배포 중 가용성을 어떻게 보호할까요? 노드를 드레인하면 그 위의 Pod가 한꺼번에 내려갈 수 있는데, PDB는 동시에 중단될 수 있는 Pod의 수에 상한을 두어 이를 막습니다.
+
+## 자발적 중단과 비자발적 중단
+
+| 구분 | 예시 | PDB 적용 |
+|------|------|----------|
+| 자발적 중단 | 노드 드레인, 클러스터 업그레이드, 오토스케일러의 노드 축소 | 적용됨 |
+| 비자발적 중단 | 노드 장애, 커널 패닉, OOM | 적용되지 않음 |
+
+PDB는 Eviction API를 거치는 요청만 제어합니다. 장애로 죽는 Pod까지 막아주지는 않습니다.
+
+## 기본 설정
+
+```yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api-pdb
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: api
+```
+
+minAvailable 대신 maxUnavailable을 쓸 수도 있습니다. 둘 중 하나만 지정합니다.
+
+| 설정 | 의미 | 적합한 경우 |
+|------|------|-------------|
+| minAvailable: 2 | 항상 2개 이상 유지 | 레플리카 수가 고정적일 때 |
+| maxUnavailable: 1 | 동시에 1개까지만 중단 | 레플리카 수가 변할 때 |
+| 퍼센트 값 | 비율로 지정 | HPA로 규모가 달라질 때 |
+
+## 드레인 시 동작
+
+```
+노드 A 드레인 요청
+  → Eviction API 호출
+  → PDB 확인: 현재 가용 Pod 수 - 1 이 minAvailable 이상인가?
+       예   : Pod 축출 허용
+       아니오: 429 응답, 재시도 대기
+```
+
+축출된 Pod가 다른 노드에서 Ready 상태가 되어야 다음 축출이 허용되므로, 서비스가 점진적으로 이동합니다. 이때 readiness probe가 정확하지 않으면 보호 효과가 줄어듭니다.
+
+## 흔한 실수
+
+### 드레인이 영원히 끝나지 않음
+
+레플리카가 1개인데 minAvailable을 1로 두면 허용되는 중단 수가 0이라 노드 드레인이 막힙니다. 노드 교체가 필요한 운영 환경에서는 레플리카를 늘리거나 maxUnavailable을 사용합니다.
+
+### 셀렉터 불일치
+
+selector가 Pod 라벨과 맞지 않으면 PDB가 아무 Pod도 보호하지 않습니다. kubectl get pdb에서 ALLOWED DISRUPTIONS 값을 확인하세요.
+
+### 롤링 업데이트와의 혼동
+
+Deployment의 롤링 업데이트는 PDB가 아니라 maxSurge와 maxUnavailable 전략이 제어합니다. PDB는 노드 드레인 같은 외부 요청의 Eviction에 적용됩니다.
+
+```yaml
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 1
+    maxUnavailable: 0
+```
+
+## 함께 설계할 요소
+
+- topologySpreadConstraints로 Pod를 여러 노드와 영역에 분산한다
+- readiness probe로 트래픽 준비 상태를 정확히 알린다
+- terminationGracePeriodSeconds와 preStop으로 연결을 정리한다
+
+PDB는 가용성의 하한선을 클러스터에 알려주는 계약입니다. 레플리카 수, 분산 배치, readiness를 함께 맞춰야 이 하한선이 실제 보호로 이어집니다.
