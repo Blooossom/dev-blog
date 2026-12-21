@@ -659,6 +659,9 @@ const POST_CONFIGS: Record<string, PostConfig> = {
   'quorum-read-write-clock-skew':          { pattern: 'network', colors: { bg1: '#100e1e', bg2: '#2d2060', accent: '#fb923c', accent2: '#fed7aa' } },
   'container-log-stdout':                  { pattern: 'flow',    colors: { bg1: '#0d1b2e', bg2: '#1a3d6b', accent: '#60a5fa', accent2: '#93c5fd' } },
   'index-not-used-slow-query':             { pattern: 'chart',   colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
+  'dijkstra-negative-edge':                { pattern: 'network', colors: { bg1: '#1c1714', bg2: '#3d302a', accent: '#fbbf24', accent2: '#fde68a' } },
+  'redis-ttl-expiration':                  { pattern: 'gauge',   colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
+  'pod-disruption-budget':                 { pattern: 'network', colors: { bg1: '#0d1b2e', bg2: '#1a3d6b', accent: '#60a5fa', accent2: '#93c5fd' } },
 }
 
 // ── Title wrapping ───────────────────────────────────────────────────────────
