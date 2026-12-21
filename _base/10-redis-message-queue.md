@@ -9,7 +9,7 @@
 203. Redis의 single-threaded event loop 구조는 어떤 장점과 병목을 동시에 만들까?
 204. Redis에서 큰 key나 big value가 있으면 latency spike가 생길 수 있는 이유는 무엇일까?
 205. `KEYS` 명령어가 운영 환경에서 위험한 이유는 무엇이고, `SCAN`은 어떤 한계를 가질까?
-206. Redis TTL은 정확히 만료 시점에 즉시 삭제된다고 볼 수 있을까?
+~~206. Redis TTL은 정확히 만료 시점에 즉시 삭제된다고 볼 수 있을까?~~ `작성완료`
 ~~207. cache-aside 패턴에서 cache miss가 몰리면 어떤 문제가 생기고, 어떻게 완화할 수 있을까?~~ `작성완료`
 ~~208. cache penetration, cache breakdown, cache avalanche는 각각 어떤 상황을 말할까?~~ `작성완료`
 209. Redis를 분산 락으로 사용할 때 `SET NX PX`만으로 충분하지 않은 이유는 무엇일까?

@@ -13,7 +13,7 @@
 
 ~~401. Kubernetes에서 request와 limit을 잘못 설정하면 CPU throttling과 OOMKill이 어떤 형태로 나타날까?~~ `작성완료`
 402. Kubernetes scheduler는 node affinity, taint, resource request를 바탕으로 어떤 결정을 내릴까?
-403. Pod disruption budget은 노드 교체나 배포 중 가용성을 어떻게 보호할까?
+~~403. Pod disruption budget은 노드 교체나 배포 중 가용성을 어떻게 보호할까?~~ `작성완료`
 404. rolling update 중 readiness probe가 늦거나 빠르면 트래픽 손실과 배포 지연이 어떻게 발생할까?
 407. zero-downtime deployment는 애플리케이션 코드뿐 아니라 DB migration, cache warming, connection draining까지 왜 함께 봐야 할까?
 408. autoscaling은 CPU 지표만으로 충분하지 않을 때 queue depth, latency, custom metric을 어떻게 활용해야 할까?
