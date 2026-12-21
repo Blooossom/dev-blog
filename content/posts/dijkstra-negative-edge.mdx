@@ -1,0 +1,107 @@
+---
+title: Dijkstra 알고리즘 — 음수 간선에서 틀리는 이유
+date: '2026-12-21'
+category: General
+tags:
+  - Dijkstra
+  - 그래프
+  - 최단 경로
+  - Bellman-Ford
+  - 알고리즘
+summary: >-
+  Dijkstra 알고리즘이 음수 간선이 있는 그래프에서 올바르게 동작하지 않는 이유를 탐욕 전제와 확정 노드 관점에서 설명합니다. 음수 간선이 있을 때 쓰는 Bellman-Ford와의 차이도 함께 정리합니다.
+thumbnail: /thumbnails/dijkstra-negative-edge.svg
+---
+
+Dijkstra 알고리즘은 왜 음수 간선이 있는 그래프에서 올바르게 동작하지 않을까요? 결론부터 말하면 Dijkstra는 "한 번 확정한 최단 거리는 이후에 더 줄어들 수 없다"는 탐욕 전제 위에 서 있고, 음수 간선은 바로 그 전제를 깨뜨리기 때문입니다.
+
+## Dijkstra의 동작 원리
+
+시작 노드에서 출발해 아직 확정되지 않은 노드 중 거리가 가장 작은 노드를 꺼내 확정하고, 그 노드에 인접한 간선으로 이웃의 거리를 갱신합니다.
+
+```
+1. dist[start] = 0, 나머지는 무한대
+2. 우선순위 큐에서 거리가 가장 작은 노드 u를 꺼낸다
+3. u를 확정(visited)한다
+4. u의 이웃 v에 대해 dist[u] + w 가 dist[v]보다 작으면 갱신
+5. 큐가 빌 때까지 반복
+```
+
+```java
+int[] dijkstra(List<List<int[]>> graph, int start) {
+    int n = graph.size();
+    int[] dist = new int[n];
+    Arrays.fill(dist, Integer.MAX_VALUE);
+    dist[start] = 0;
+    PriorityQueue<int[]> pq = new PriorityQueue<>(Comparator.comparingInt(a -> a[1]));
+    pq.add(new int[]{start, 0});
+
+    while (!pq.isEmpty()) {
+        int[] cur = pq.poll();
+        int u = cur[0];
+        if (cur[1] > dist[u]) continue; // 이미 확정된 노드
+        for (int[] edge : graph.get(u)) {
+            int v = edge[0], w = edge[1];
+            if (dist[u] + w < dist[v]) {
+                dist[v] = dist[u] + w;
+                pq.add(new int[]{v, dist[v]});
+            }
+        }
+    }
+    return dist;
+}
+```
+
+## 탐욕 전제가 성립하는 조건
+
+가장 작은 거리의 노드를 꺼낸 시점에, 다른 경로로 돌아와도 그 노드까지의 거리는 더 짧아질 수 없습니다. 모든 간선 가중치가 0 이상이라면 경로를 이어 붙일수록 거리는 같거나 커지기만 하기 때문입니다.
+
+## 음수 간선이 전제를 깨는 예
+
+```
+    A --(2)--> B
+    A --(5)--> C
+    C --(-4)--> B
+```
+
+| 단계 | 꺼낸 노드 | 동작 |
+|------|-----------|------|
+| 1 | A (0) | B=2, C=5로 갱신 |
+| 2 | B (2) | B를 확정, 최단 거리를 2로 고정 |
+| 3 | C (5) | C를 거쳐 B로 가면 5 + (-4) = 1 이므로 더 짧지만 B는 이미 확정 |
+
+실제 최단 거리는 1인데 Dijkstra는 2를 답으로 냅니다. 확정된 노드를 다시 갱신하지 않기 때문에 오류가 그대로 남습니다.
+
+### 큐에 다시 넣으면 되지 않을까
+
+확정 개념을 없애고 거리가 줄어들 때마다 다시 큐에 넣으면 답은 맞을 수 있습니다. 하지만 시간 복잡도가 보장되지 않고, 음수 사이클이 있으면 무한히 반복합니다.
+
+## 음수 간선이 있을 때의 선택지
+
+| 알고리즘 | 음수 간선 | 음수 사이클 탐지 | 시간 복잡도 |
+|----------|-----------|------------------|-------------|
+| Dijkstra | 불가 | 불가 | O((V+E) log V) |
+| Bellman-Ford | 가능 | 가능 | O(VE) |
+| Floyd-Warshall | 가능 | 가능 | O(V^3) |
+
+Bellman-Ford는 모든 간선을 V-1번 완화하고, 한 번 더 완화가 일어나면 음수 사이클이 있다고 판단합니다.
+
+```typescript
+function bellmanFord(n: number, edges: [number, number, number][], start: number) {
+  const dist = Array(n).fill(Infinity)
+  dist[start] = 0
+  for (let i = 0; i < n - 1; i++) {
+    for (const [u, v, w] of edges) {
+      if (dist[u] + w < dist[v]) dist[v] = dist[u] + w
+    }
+  }
+  const hasNegativeCycle = edges.some(([u, v, w]) => dist[u] + w < dist[v])
+  return { dist, hasNegativeCycle }
+}
+```
+
+## 실무에서 마주치는 경우
+
+환율 차익거래 탐지처럼 비용이 음수가 되는 문제나, 보상과 페널티가 섞인 그래프에서 음수 간선이 나타납니다. 이때는 Dijkstra 대신 Bellman-Ford를 쓰거나 가중치 변환을 고려해야 합니다.
+
+알고리즘은 입력이 만족해야 할 전제와 함께 배워야 합니다. Dijkstra의 전제는 음수가 아닌 간선이며, 이 전제가 깨지는 순간 확정이라는 최적화가 오답의 원인이 됩니다.
