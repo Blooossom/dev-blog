@@ -1,0 +1,104 @@
+---
+title: 무중단 배포에서 DB 마이그레이션 순서 — 컬럼 추가, backfill, 인덱스 생성
+date: '2026-12-22'
+category: Backend
+tags:
+  - Database
+  - Migration
+  - 무중단 배포
+  - Expand Contract
+summary: >-
+  migration 도중 컬럼 추가, backfill, 인덱스 생성은 무중단 배포에서 어떤 순서로 진행해야 할까요? Expand and Contract 패턴으로 구버전과 신버전 애플리케이션이 공존하는 구간을 안전하게 통과하는 방법을 정리합니다.
+thumbnail: /thumbnails/zero-downtime-db-migration.svg
+---
+
+migration 도중 컬럼 추가, backfill, 인덱스 생성은 무중단 배포에서 어떤 순서로 진행해야 할까요? 롤링 배포 중에는 구버전과 신버전 애플리케이션이 같은 DB를 동시에 바라보기 때문에, 스키마를 한 번에 바꾸는 방식은 곧바로 장애로 이어집니다.
+
+## 왜 한 번에 바꾸면 안 되는가
+
+배포 중에는 항상 두 버전이 공존합니다.
+
+```
+시간 →
+DB 스키마:   [  v1  ][ 변경 ][      v2      ]
+앱 인스턴스:  v1 v1 v1 → v1 v2 v2 → v2 v2 v2
+                         ↑ 이 구간에서 v1이 v2 스키마를 만난다
+```
+
+컬럼 이름을 바꾸거나 NOT NULL 컬럼을 추가하면, 아직 교체되지 않은 v1 인스턴스의 INSERT가 즉시 실패합니다.
+
+## Expand and Contract 패턴
+
+스키마 변경을 호환 가능한 작은 단계로 쪼갭니다.
+
+| 단계 | 작업 | 앱 상태 |
+|------|------|---------|
+| 1. Expand | nullable 컬럼 추가 | v1 정상 동작 |
+| 2. Dual write | v2 배포, 신규 컬럼에도 함께 기록 | v1, v2 공존 가능 |
+| 3. Backfill | 기존 행을 배치로 채움 | 서비스 영향 최소화 |
+| 4. Switch read | 신규 컬럼에서 읽도록 배포 | v2만 존재 |
+| 5. Contract | 구 컬럼 제거, 제약 추가 | 정리 |
+
+### 1단계: 컬럼은 nullable로 추가
+
+```sql
+-- 기본값 없는 nullable 컬럼 추가는 대부분 메타데이터 변경만으로 끝난다
+ALTER TABLE orders ADD COLUMN status_code VARCHAR(20) NULL;
+```
+
+NOT NULL과 기본값을 함께 지정하면 DB 버전에 따라 테이블 전체를 다시 쓸 수 있습니다. 제약은 backfill이 끝난 뒤 마지막에 겁니다.
+
+### 2단계: 이중 기록
+
+```java
+@Transactional
+public void changeStatus(Order order, OrderStatus status) {
+    order.setStatus(status.name());          // 구 컬럼
+    order.setStatusCode(status.getCode());   // 신규 컬럼
+}
+```
+
+### 3단계: backfill은 작은 배치로
+
+한 번에 UPDATE 하면 긴 트랜잭션과 락, 복제 지연이 생깁니다. 기본 키 범위로 나누어 처리합니다.
+
+```java
+public void backfill() {
+    long lastId = 0;
+    while (true) {
+        int updated = jdbc.update("""
+            UPDATE orders SET status_code = status
+            WHERE id > ? AND id <= ? AND status_code IS NULL
+            """, lastId, lastId + 1000);
+        lastId += 1000;
+        if (lastId > maxId()) break;
+        sleep(Duration.ofMillis(100)); // 복제 지연과 부하 완화
+    }
+}
+```
+
+## 대용량 테이블 인덱스 생성
+
+인덱스 생성은 테이블을 읽고 정렬하는 큰 작업이라 쓰기를 막거나 I/O를 크게 소모할 수 있습니다.
+
+| DB | 무중단에 가까운 방식 |
+|----|----------------------|
+| PostgreSQL | `CREATE INDEX CONCURRENTLY` |
+| MySQL InnoDB | `ALGORITHM=INPLACE, LOCK=NONE` |
+| 대형 테이블 | pt-online-schema-change, gh-ost |
+
+```sql
+CREATE INDEX CONCURRENTLY idx_orders_status_code ON orders (status_code);
+```
+
+주의할 점은 다음과 같습니다.
+
+- 트래픽이 낮은 시간대에 수행하고, 복제 지연을 함께 모니터링합니다.
+- CONCURRENTLY 생성이 실패하면 INVALID 인덱스가 남으므로 확인 후 정리합니다.
+- 메타데이터 락 대기가 다른 쿼리를 줄줄이 막지 않도록 lock timeout을 짧게 둡니다.
+
+## 롤백 가능성 확보
+
+각 단계는 앱을 이전 버전으로 되돌려도 동작해야 합니다. 그래서 컬럼 삭제 같은 파괴적 변경은 맨 마지막, 충분한 관찰 기간 뒤에 별도 배포로 분리합니다.
+
+무중단 마이그레이션의 핵심 원칙은 모든 중간 상태가 구버전과 신버전 양쪽에서 동작하도록 확장하고, 검증한 뒤에 정리하는 것입니다. 파괴적 변경은 항상 마지막에 분리해서 수행하세요.
