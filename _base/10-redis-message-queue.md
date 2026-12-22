@@ -12,7 +12,7 @@
 ~~206. Redis TTL은 정확히 만료 시점에 즉시 삭제된다고 볼 수 있을까?~~ `작성완료`
 ~~207. cache-aside 패턴에서 cache miss가 몰리면 어떤 문제가 생기고, 어떻게 완화할 수 있을까?~~ `작성완료`
 ~~208. cache penetration, cache breakdown, cache avalanche는 각각 어떤 상황을 말할까?~~ `작성완료`
-209. Redis를 분산 락으로 사용할 때 `SET NX PX`만으로 충분하지 않은 이유는 무엇일까?
+~~209. Redis를 분산 락으로 사용할 때 `SET NX PX`만으로 충분하지 않은 이유는 무엇일까?~~ `작성완료`
 210. Redlock 알고리즘은 어떤 문제를 해결하려고 하고, 어떤 논쟁점이 있을까?
 211. Redis persistence에서 RDB와 AOF는 복구 시점, 성능, 데이터 유실 위험이 어떻게 다를까?
 212. AOF rewrite는 왜 필요하고, rewrite 중에는 어떤 리소스 부담이 생길 수 있을까?
