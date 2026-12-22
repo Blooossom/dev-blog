@@ -1,0 +1,98 @@
+---
+title: Redis 분산 락, SET NX PX만으로 부족한 이유
+date: '2026-12-22'
+category: Backend
+tags:
+  - Redis
+  - 분산 락
+  - Fencing Token
+  - 동시성
+summary: >-
+  Redis를 분산 락으로 사용할 때 SET NX PX만으로 충분하지 않은 이유는 무엇일까요? 락 만료 후 늦은 해제, 프로세스 정지, 장애 조치 시 락 유실 문제와 이를 보완하는 소유자 검증과 fencing token을 다룹니다.
+thumbnail: /thumbnails/redis-distributed-lock-set-nx.svg
+---
+
+Redis를 분산 락으로 사용할 때 `SET NX PX`만으로 충분하지 않은 이유는 무엇일까요? 한 줄로 락을 얻을 수 있어 간단해 보이지만, 락이 언제 사라지는지와 누가 해제하는지까지 다루지 않으면 오히려 동시성 버그를 숨기는 코드가 됩니다.
+
+## 기본형: SET NX PX
+
+```
+SET lock:order:42 <고유값> NX PX 30000
+```
+
+- NX: 키가 없을 때만 설정하므로 한 클라이언트만 성공합니다.
+- PX: 만료 시간을 두어 클라이언트가 죽어도 락이 영원히 남지 않습니다.
+
+여기까지는 좋습니다. 문제는 그 다음입니다.
+
+## 문제 1: 남의 락을 해제한다
+
+```
+A: 락 획득(30초)
+A: 작업이 35초 걸림 → 30초에 락 만료
+B: 락 획득
+A: 작업 끝, DEL lock → B의 락을 삭제!
+C: 락 획득 → B와 C가 동시에 임계 구역 진입
+```
+
+해결책은 고유값을 저장하고, 비교와 삭제를 원자적으로 수행하는 것입니다.
+
+```java
+private static final String UNLOCK_SCRIPT = """
+    if redis.call('get', KEYS[1]) == ARGV[1] then
+        return redis.call('del', KEYS[1])
+    else
+        return 0
+    end
+    """;
+
+public boolean unlock(String key, String token) {
+    Long r = redis.execute(new DefaultRedisScript<>(UNLOCK_SCRIPT, Long.class),
+            List.of(key), token);
+    return r != null && r == 1L;
+}
+```
+
+GET 후 DEL을 따로 호출하면 그 사이에 만료와 재획득이 끼어들 수 있으므로 Lua 스크립트가 필요합니다.
+
+## 문제 2: 만료 시간과 실제 작업 시간의 불일치
+
+TTL을 너무 짧게 잡으면 작업 도중 락이 풀리고, 너무 길게 잡으면 장애 시 복구가 늦어집니다. GC pause나 네트워크 지연으로 프로세스가 멈춘 사이 락이 만료될 수도 있습니다.
+
+```
+A: 락 획득 → [긴 GC pause] → 락 만료
+B: 락 획득 → 쓰기 완료
+A: 깨어남, 자신이 락을 가진 줄 알고 쓰기 → 데이터 덮어쓰기
+```
+
+이 경우 락 자체로는 막을 수 없고, 보호 대상 쪽에서 막아야 합니다. 대표적인 방법이 fencing token입니다.
+
+### Fencing token
+
+락을 얻을 때마다 단조 증가하는 번호를 발급하고, 저장소가 더 작은 번호의 쓰기를 거부합니다.
+
+```sql
+UPDATE account SET balance = ?, fence = ?
+WHERE id = ? AND fence smaller than ?   -- 실제 쿼리에서는 fence 부등호 조건
+```
+
+위 조건처럼 현재 저장된 fence보다 작은 토큰의 쓰기는 반영되지 않게 합니다.
+
+## 문제 3: 장애 조치 시 락 유실
+
+Redis의 복제는 비동기라서, 마스터가 락을 기록한 직후 죽고 replica가 승격되면 락 정보가 없을 수 있습니다. 이 틈에 다른 클라이언트가 같은 락을 얻습니다. Redlock은 여러 독립 노드의 과반수로 이를 완화하려 하지만, 시계 가정과 정지 문제 때문에 논쟁이 있습니다.
+
+## 보완책 정리
+
+| 문제 | 보완책 |
+|------|--------|
+| 남의 락 해제 | 고유 토큰 + Lua 원자 해제 |
+| 작업이 TTL보다 길어짐 | watchdog 자동 연장(Redisson 등) |
+| 프로세스 정지 후 늦은 쓰기 | fencing token, DB 낙관적 락 |
+| 장애 조치 중 락 유실 | 정합성이 중요하면 DB 락이나 ZooKeeper 고려 |
+
+## 락에만 의존하지 않기
+
+정합성이 핵심이라면 락은 효율 최적화 수단이고, 최종 방어선은 DB 유니크 제약이나 버전 컬럼으로 두는 편이 안전합니다.
+
+Redis 락은 중복 작업을 줄이는 도구일 뿐 정합성을 보장하지 않습니다. 소유자 검증과 원자적 해제를 갖추고, 정합성이 중요한 쓰기는 반드시 저장소 측에서 한 번 더 검증하세요.
