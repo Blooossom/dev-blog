@@ -3145,6 +3145,20 @@
     "date": "2026-05-10"
   },
   {
+    "slug": "quicksort-worst-case",
+    "title": "퀵소트의 최악 입력과 피벗 선택 전략",
+    "category": "General",
+    "tags": [
+      "알고리즘",
+      "정렬",
+      "Quicksort",
+      "시간복잡도"
+    ],
+    "summary": "퀵소트는 평균 O(n log n)으로 빠르지만 피벗 선택이 나쁘면 O(n^2)까지 떨어진다. 어떤 입력이 최악을 만드는지, 랜덤 피벗과 median-of-three, introsort가 이를 어떻게 막는지 정리한다.",
+    "body": "quicksort는 평균적으로 빠르지만, 입력 분포에 따라 어떤 최악의 상황이 생길 수 있을까? 결론부터 말하면 피벗이 매번 한쪽 끝으로 쏠리면 분할이 전혀 균형을 이루지 못하고, 시간 복잡도가 O n^2 로 무너진다. 성능은 알고리즘 이름이 아니라 피벗 선택과 입력의 궁합이 결정한다.\n\n   퀵소트 동작 복습\n\n배열에서 피벗을 하나 고르고, 피벗보다 작은 값과 큰 값으로 나눈 뒤 양쪽을 재귀적으로 정렬한다.\n\n   \n  5 2 9 1 7    pivot = 5\n   작은 쪽:  2 1    피벗: 5   큰 쪽:  9 7 \n   → 각각 재귀 정렬\n   \n\n   java\nstatic void quickSort int   a, int lo, int hi  {\n    if  lo  = hi  return;\n    int p = partition a, lo, hi ;\n    quickSort a, lo, p - 1 ;\n    quickSort a, p + 1, hi ;\n}\n\nstatic int partition int   a, int lo, int hi  {\n    int pivot = a hi ;            // 마지막 원소를 피벗으로 사용\n    int i = lo;\n    for  int j = lo; j < hi; j++  {\n        if  a j  < pivot  swap a, i++, j ;\n    }\n    swap a, i, hi ;\n    return i;\n}\n   \n\n   왜 최악이 생기는가\n\n분할 후 두 구간의 크기가 비슷하면 재귀 깊이는 log n이고, 각 단계의 비용은 n이므로 전체는 n log n이다. 반면 분할이 0개와 n-1개로 갈라지면 깊이가 n이 된다.\n\n   \n균형 분할           최악 분할\n   n                  n\n  / \\                 |\nn/2 n/2             n-1\n ...                  |\n깊이 log n          n-2 ...  깊이 n\n   \n\n위 코드처럼 마지막 원소를 피벗으로 쓰면 다음 입력이 곧바로 최악이 된다.\n\n| 입력 | 결과 |\n|------|------|\n| 이미 오름차순 정렬된 배열 | 피벗이 항상 최댓값, 분할이 한쪽으로 쏠림 |\n| 내림차순 배열 | 피벗이 항상 최솟값 |\n| 모든 원소가 같은 배열 | 작은 쪽이 비어 한쪽으로 쏠림 |\n| 거의 정렬된 로그 데이터 | 실무에서 가장 흔한 최악 사례 |\n\n실서비스에서는 시간순으로 쌓인 데이터를 다시 정렬하는 일이 잦아서, 이미 정렬된 입력은 드문 예외가 아니다. 또한 재귀 깊이가 n까지 커지면 스택 오버플로 위험도 생긴다.\n\n   최악을 피하는 전략\n\n    랜덤 피벗\n\n피벗을 무작위로 고르면 특정 입력이 항상 최악이 되는 상황이 사라진다. 기대 시간은 입력과 무관하게 n log n이다.\n\n   java\nint r = lo + ThreadLocalRandom.current  .nextInt hi - lo + 1 ;\nswap a, r, hi ;\n   \n\n    median-of-three\n\n첫 원소, 가운데 원소, 마지막 원소의 중앙값을 피벗으로 쓴다. 정렬된 입력에서도 가운데 값이 선택되므로 균형 분할이 나온다.\n\n    동일 키 처리: 3-way partition\n\n같은 값이 많은 입력은 작은 쪽, 같은 쪽, 큰 쪽의 세 구간으로 나누면 같은 값 구간을 재귀에서 제외할 수 있다.\n\n    introsort\n\n재귀 깊이가 2 log n을 넘으면 heapsort로 전환한다. 어떤 입력에서도 O n log n 이 보장되며, C++ 표준 라이브러리의 std::sort가 이 방식을 쓴다.\n\n   언어별 표준 정렬은 어떻게 하나\n\n| 구현 | 알고리즘 | 비고 |\n|------|----------|------|\n| Java 기본형 배열 | Dual-Pivot Quicksort | 피벗 두 개, 안정성 불필요 |\n| Java 객체 배열, List | TimSort | 안정 정렬, 부분 정렬 입력에 강함 |\n| C++ std::sort | introsort | 최악 O n log n  보장 |\n\n객체 정렬에서 TimSort를 쓰는 이유는 안정성이 필요하기 때문이다. 퀵소트는 같은 키의 상대 순서를 보장하지 않는다.\n\n   정리\n\n퀵소트의 평균 성능은 피벗이 데이터를 고르게 나눌 때만 성립하므로, 정렬된 입력이나 중복이 많은 입력 같은 현실적인 분포를 항상 의심해야 한다. 직접 구현한다면 랜덤 피벗이나 median-of-three, 가능하면 introsort로 최악을 막고, 대부분의 경우에는 검증된 표준 라이브러리 정렬을 쓰는 것이 안전하다.",
+    "date": "2026-12-23"
+  },
+  {
     "slug": "quorum-read-write-clock-skew",
     "title": "Quorum 읽기/쓰기와 clock skew의 한계",
     "category": "Architecture",
