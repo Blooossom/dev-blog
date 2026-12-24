@@ -1,0 +1,96 @@
+---
+title: Open Redirect가 피싱과 OAuth 탈취로 이어지는 이유
+date: '2026-12-24'
+category: Backend
+tags:
+  - 보안
+  - Open Redirect
+  - OAuth
+  - Spring
+summary: >-
+  Open redirect는 단순한 리다이렉트 버그처럼 보이지만 신뢰 도메인을 악용한 피싱과 OAuth 인가 코드 탈취의 발판이 된다. 공격 흐름과 allowlist 기반 방어를 코드로 정리한다.
+thumbnail: /thumbnails/open-redirect-oauth-risk.svg
+---
+
+open redirect 취약점은 단순 리다이렉트 버그처럼 보이지만 피싱과 OAuth 흐름에서 왜 위험할까요? 사용자가 신뢰하는 도메인의 URL이 공격자의 사이트로 연결되는 통로가 되기 때문입니다.
+
+## 취약한 코드
+
+로그인 후 원래 페이지로 돌려보내는 흔한 패턴입니다.
+
+```java
+@GetMapping("/login/success")
+public String success(@RequestParam String next) {
+    return "redirect:" + next; // 검증 없음
+}
+```
+
+공격자는 다음과 같은 링크를 퍼뜨립니다.
+
+```
+https://trusted.com/login/success?next=https://evil.com/fake-login
+```
+
+도메인이 trusted.com으로 시작하므로 사용자와 메일 필터 모두 의심하지 않습니다.
+
+## 왜 위험한가
+
+| 시나리오 | 피해 |
+|----------|------|
+| 피싱 | 신뢰 도메인 링크로 가짜 로그인 페이지 유도 |
+| OAuth redirect_uri | 인가 코드나 토큰이 공격자 서버로 전달 |
+| SSRF 연계 | 내부 URL 접근 우회 |
+| 보안 필터 우회 | URL 도메인 기반 allowlist 통과 |
+
+### OAuth 흐름에서의 탈취
+
+```
+1. 사용자 → 인가 서버: redirect_uri=https://trusted.com/cb?next=https://evil.com
+2. 인가 서버 → trusted.com/cb?code=AUTH_CODE&next=...
+3. trusted.com이 next로 리다이렉트 → code가 Referer나 URL로 evil.com에 노출
+```
+
+redirect_uri 검증이 prefix 비교 수준이면 이런 경로가 열립니다.
+
+## 방어 방법
+
+### 1. 상대 경로만 허용
+
+```java
+private boolean isSafe(String next) {
+    return next != null
+        && next.startsWith("/")
+        && !next.startsWith("//")
+        && !next.startsWith("/\\");
+}
+```
+
+### 2. 도메인 allowlist
+
+```java
+private static final Set<String> ALLOWED = Set.of("trusted.com", "app.trusted.com");
+
+boolean isAllowed(String url) {
+    try {
+        URI uri = new URI(url);
+        return uri.getHost() != null && ALLOWED.contains(uri.getHost());
+    } catch (URISyntaxException e) {
+        return false;
+    }
+}
+```
+
+### 3. OAuth redirect_uri 정확히 일치 검증
+
+등록된 URI와 문자열 완전 일치로 비교하고 와일드카드나 prefix 매칭을 쓰지 않습니다. 인가 코드에는 PKCE를 적용해 탈취되어도 사용하지 못하게 합니다.
+
+## 자주 놓치는 우회
+
+- 스킴 없는 URL: 두 개의 슬래시로 시작하는 주소
+- 백슬래시와 URL 인코딩 혼용
+- `trusted.com.evil.com` 같은 서브도메인 위장
+- `@`를 이용한 userinfo 위장
+
+문자열 startsWith나 contains 대신 URI 파서로 호스트를 추출해 비교해야 합니다.
+
+핵심 원칙은 리다이렉트 목적지를 사용자 입력에서 그대로 가져오지 않고, 상대 경로나 정확히 일치하는 allowlist로만 허용하는 것입니다. 신뢰 도메인의 URL은 그 자체로 공격 수단이 될 수 있습니다.
