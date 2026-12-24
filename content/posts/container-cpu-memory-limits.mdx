@@ -1,0 +1,88 @@
+---
+title: 컨테이너 CPU·메모리 제한이 없을 때 벌어지는 일
+date: '2026-12-24'
+category: DevOps
+tags:
+  - Docker
+  - cgroup
+  - OOM
+  - 리소스 제한
+summary: >-
+  CPU와 메모리 limit이 없는 컨테이너는 호스트와 이웃 컨테이너의 자원을 무제한으로 잠식할 수 있다. cgroup 동작과 OOM Killer, 올바른 limit 설정 방법을 정리한다.
+thumbnail: /thumbnails/container-cpu-memory-limits.svg
+---
+
+컨테이너의 CPU, memory limit을 설정하지 않으면 호스트와 다른 컨테이너에 어떤 영향을 줄 수 있을까요? 결론부터 말하면, 하나의 컨테이너 장애가 같은 호스트의 모든 워크로드 장애로 번질 수 있습니다.
+
+## 컨테이너 격리의 실체: cgroup
+
+컨테이너는 가상 머신이 아니라 호스트 커널을 공유하는 프로세스입니다. 자원 사용량은 cgroup이 제어하며, limit을 지정하지 않으면 호스트 전체 자원이 사실상 상한입니다.
+
+```
+Host (16 core / 32GB)
+ ├─ container A (limit 없음)  ← 메모리 누수 발생
+ ├─ container B (limit 없음)
+ └─ container C (DB, limit 없음)
+        ↓
+ 호스트 메모리 고갈 → 커널 OOM Killer가 임의 프로세스 종료
+```
+
+## 메모리 limit이 없을 때
+
+| 상황 | 결과 |
+|------|------|
+| 메모리 누수 | 호스트 메모리 소진, swap 폭증 |
+| 호스트 OOM | 커널이 점수가 높은 프로세스를 종료 (DB가 죽을 수 있음) |
+| 컨테이너 limit 있음 | 해당 컨테이너만 OOMKilled, 이웃은 안전 |
+
+limit을 걸면 장애 범위가 컨테이너 하나로 제한됩니다.
+
+## CPU limit이 없을 때
+
+CPU는 압축 가능한 자원이라 죽지는 않지만, 한 컨테이너가 코어를 독점하면 이웃의 지연 시간이 크게 늘어납니다 (noisy neighbor).
+
+- `--cpus=2`: CFS quota로 최대 2코어까지만 사용
+- `--cpu-shares`: 경합할 때만 적용되는 상대적 가중치
+
+## 설정 예시
+
+```bash
+docker run -d \
+  --memory=512m --memory-swap=512m \
+  --cpus=1.5 \
+  --pids-limit=200 \
+  my-app:latest
+```
+
+```yaml
+# docker-compose.yml
+services:
+  app:
+    image: my-app:latest
+    deploy:
+      resources:
+        limits:
+          cpus: '1.5'
+          memory: 512M
+        reservations:
+          memory: 256M
+```
+
+## JVM 애플리케이션 주의점
+
+JVM은 컨테이너 limit을 인식하도록 설정해야 합니다. 최신 JDK는 cgroup을 인식하지만 힙 비율을 명시하는 것이 안전합니다.
+
+```bash
+java -XX:MaxRAMPercentage=75.0 -jar app.jar
+```
+
+limit 512MB에 힙을 512MB로 잡으면 메타스페이스와 스레드 스택 때문에 OOMKilled가 발생합니다.
+
+## 운영 체크리스트
+
+1. 모든 컨테이너에 memory limit을 필수로 지정한다.
+2. 부하 테스트로 실제 사용량을 측정한 뒤 limit과 request를 정한다.
+3. OOMKilled와 CPU throttling 지표를 모니터링한다.
+4. `--pids-limit`으로 fork bomb도 막는다.
+
+핵심 원칙은 모든 컨테이너에 자원 상한을 두어 장애의 폭발 반경을 컨테이너 하나로 가두는 것입니다. limit은 성능 옵션이 아니라 격리를 완성하는 안전장치입니다.
