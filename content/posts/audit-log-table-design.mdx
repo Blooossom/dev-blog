@@ -1,0 +1,84 @@
+---
+title: 감사 로그 테이블이 만족해야 할 복구와 추적 요구사항
+date: '2026-12-24'
+category: Backend
+tags:
+  - Audit Log
+  - Database
+  - JPA
+  - 데이터 무결성
+summary: >-
+  감사 로그는 변경 이력 저장을 넘어 누가, 언제, 무엇을, 왜 바꿨는지 추적하고 복구까지 가능해야 한다. 스키마 설계, 불변성, 구현 방식 비교를 정리한다.
+thumbnail: /thumbnails/audit-log-table-design.svg
+---
+
+audit log 테이블은 단순히 변경 이력을 저장하는 것을 넘어 어떤 복구와 추적 요구사항을 만족해야 할까요? 장애나 분쟁이 생겼을 때 이 테이블 하나로 사실을 재구성할 수 있어야 한다는 것이 출발점입니다.
+
+## 요구사항 정리
+
+| 요구사항 | 의미 |
+|----------|------|
+| 추적성 | 누가(actor), 언제, 어떤 대상을, 어떻게 바꿨는가 |
+| 복구 가능성 | 변경 전후 값으로 상태를 되돌릴 수 있는가 |
+| 불변성 | 기록이 수정, 삭제되지 않는가 |
+| 상관관계 | 하나의 요청, 트랜잭션에 묶인 변경을 연결할 수 있는가 |
+| 보존 정책 | 법적 보관 기간과 개인정보 마스킹 |
+
+## 스키마 예시
+
+```sql
+CREATE TABLE audit_log (
+  id           BIGINT AUTO_INCREMENT PRIMARY KEY,
+  entity_type  VARCHAR(50)  NOT NULL,
+  entity_id    VARCHAR(64)  NOT NULL,
+  action       VARCHAR(20)  NOT NULL,   -- CREATE, UPDATE, DELETE
+  actor_id     VARCHAR(64)  NOT NULL,
+  actor_ip     VARCHAR(45),
+  request_id   VARCHAR(64),             -- 요청 단위 추적
+  before_data  JSON,
+  after_data   JSON,
+  reason       VARCHAR(255),
+  created_at   DATETIME(6)  NOT NULL,
+  INDEX idx_entity (entity_type, entity_id, created_at),
+  INDEX idx_actor (actor_id, created_at)
+);
+```
+
+## 구현 방식 비교
+
+| 방식 | 장점 | 단점 |
+|------|------|------|
+| DB 트리거 | 애플리케이션 우회 변경도 포착 | actor 정보 전달이 어렵다 |
+| JPA 엔티티 리스너 | actor 컨텍스트 활용 쉬움 | 벌크 쿼리는 놓친다 |
+| 이벤트 소싱 | 완전한 재현 가능 | 구조 복잡도 증가 |
+| CDC (Debezium) | 비침투적, 모든 변경 포착 | 인프라 운영 부담 |
+
+## Spring 구현 예시
+
+```java
+@Component
+@RequiredArgsConstructor
+public class AuditRecorder {
+    private final AuditLogRepository repository;
+
+    @TransactionalEventListener(phase = TransactionPhase.BEFORE_COMMIT)
+    public void record(EntityChangedEvent e) {
+        repository.save(AuditLog.of(
+            e.type(), e.id(), e.action(),
+            SecurityUtil.currentUserId(),
+            MDC.get("requestId"),
+            e.before(), e.after()));
+    }
+}
+```
+
+BEFORE_COMMIT으로 본 변경과 같은 트랜잭션에 묶으면 변경은 성공했는데 로그만 누락되는 상황을 막을 수 있습니다.
+
+## 불변성 확보
+
+- 애플리케이션 계정에는 INSERT와 SELECT 권한만 부여한다.
+- 월 단위 파티셔닝 후 오래된 파티션은 아카이브한다.
+- 해시 체인으로 이전 레코드 해시를 포함해 변조를 탐지한다.
+- 개인정보는 마스킹하거나 별도 암호화한다.
+
+핵심 원칙은 감사 로그를 본 변경과 같은 트랜잭션에서 남기고, 수정과 삭제가 불가능하도록 설계하는 것입니다. 기록이 신뢰받으려면 쓰기 전용이어야 합니다.
