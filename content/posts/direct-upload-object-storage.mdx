@@ -1,0 +1,134 @@
+---
+title: 파일 업로드는 왜 애플리케이션 서버를 거치지 않고 Object Storage로 직접 보낼까
+date: '2026-12-25'
+category: Architecture
+tags:
+  - 파일 업로드
+  - Presigned URL
+  - Object Storage
+  - 시스템 설계
+summary: >-
+  파일 업로드를 애플리케이션 서버 경유 방식에서 Object Storage 직접 업로드로 바꾸는 이유를 정리합니다. Presigned URL 발급, 업로드 완료 검증, 후처리 흐름을 Spring 코드와 함께 살펴봅니다.
+thumbnail: /thumbnails/direct-upload-object-storage.svg
+---
+
+파일 업로드 시스템에서 애플리케이션 서버를 거치지 않고 object storage로 직접 업로드하게 하는 이유는 무엇일까? 한마디로 말하면 서버는 "파일을 옮기는 일"이 아니라 "누가, 무엇을, 어디에 올릴 수 있는지 결정하는 일"만 하면 되기 때문입니다.
+
+## 서버 경유 업로드의 문제
+
+```
+[Client] --100MB--> [App Server] --100MB--> [Object Storage]
+                     (메모리/스레드/대역폭 점유)
+```
+
+| 항목 | 서버 경유 | 직접 업로드 |
+|------|-----------|-------------|
+| 대역폭 | 입력과 출력 두 번 소모 | 서버는 거의 소모하지 않음 |
+| 스레드 | 느린 클라이언트가 커넥션을 오래 점유 | 점유 없음 |
+| 메모리/디스크 | 임시 파일, 버퍼 필요 | 불필요 |
+| 확장 | 업로드 양만큼 서버 증설 | Storage가 흡수 |
+| 장애 영향 | 업로드 폭주가 일반 API까지 영향 | API와 분리 |
+
+모바일 환경에서 느린 회선으로 큰 파일을 올리면 요청 하나가 수 분간 서버 스레드를 붙잡습니다. 동시 업로드가 늘면 정작 중요한 결제나 조회 API가 스레드 부족으로 느려집니다.
+
+## 직접 업로드 흐름
+
+```
+1. Client -> Server : 업로드 요청 (파일명, 크기, 타입)
+2. Server           : 검증 후 Presigned URL 발급, 메타데이터 PENDING 저장
+3. Client -> Storage: URL로 PUT 업로드
+4. Client -> Server : 업로드 완료 통지 (또는 Storage 이벤트)
+5. Server           : 존재/크기 확인 후 ACTIVE 전환
+```
+
+### Presigned URL 발급
+
+```java
+@Service
+@RequiredArgsConstructor
+public class UploadService {
+
+    private final S3Presigner presigner;
+    private final UploadRepository uploadRepository;
+
+    private static final long MAX_SIZE = 20L * 1024 * 1024;
+    private static final Set<String> ALLOWED = Set.of("image/png", "image/jpeg");
+
+    public PresignedUpload issue(Long userId, String contentType, long size) {
+        if (size > MAX_SIZE || !ALLOWED.contains(contentType)) {
+            throw new IllegalArgumentException("허용되지 않는 파일입니다");
+        }
+        String key = "uploads/" + userId + "/" + UUID.randomUUID();
+
+        PutObjectRequest put = PutObjectRequest.builder()
+            .bucket("my-bucket")
+            .key(key)
+            .contentType(contentType)
+            .contentLength(size)
+            .build();
+
+        PresignedPutObjectRequest signed = presigner.presignPutObject(r -> r
+            .signatureDuration(Duration.ofMinutes(5))
+            .putObjectRequest(put));
+
+        uploadRepository.save(Upload.pending(userId, key, size));
+        return new PresignedUpload(key, signed.url().toString());
+    }
+}
+```
+
+핵심은 키를 서버가 정하고, 만료를 짧게 두며, 크기와 타입을 서명에 포함시키는 것입니다.
+
+### 클라이언트 업로드
+
+```ts
+async function upload(file: File) {
+  const { key, url } = await api.post('/uploads', {
+    contentType: file.type,
+    size: file.size,
+  })
+  await fetch(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': file.type },
+    body: file,
+  })
+  await api.post(`/uploads/${key}/complete`)
+}
+```
+
+## 직접 업로드가 만드는 새 과제
+
+| 과제 | 대응 |
+|------|------|
+| 완료 통지를 안 보내는 경우 | PENDING 상태 정리 배치, Storage 이벤트 구독 |
+| 악성 파일 | 업로드 후 검증 단계에서 시그니처 검사, 백신 스캔 |
+| 클라이언트가 크기를 속임 | 서명에 content-length 포함, 완료 시 HEAD 요청으로 재확인 |
+| CORS | 버킷에 허용 Origin과 메서드 설정 |
+| 대용량 | Multipart 업로드로 분할, 재시도 지원 |
+| 공개 범위 | 업로드 버킷은 비공개, 검증 후 서비스 버킷으로 이동 |
+
+### 완료 검증
+
+```java
+@Transactional
+public void complete(Long userId, String key) {
+    Upload upload = uploadRepository.findByKeyAndUserId(key, userId).orElseThrow();
+    HeadObjectResponse head = s3.headObject(b -> b.bucket("my-bucket").key(key));
+    if (head.contentLength() != upload.getSize()) {
+        throw new IllegalStateException("크기 불일치");
+    }
+    upload.activate();
+}
+```
+
+클라이언트의 완료 통지는 신뢰하지 않고, 서버가 Storage에 직접 확인한 뒤 상태를 바꿉니다.
+
+## 서버 경유가 여전히 나은 경우
+
+- 파일이 매우 작고 업로드 빈도가 낮을 때
+- 업로드 도중 변환이나 암호화를 동기적으로 반드시 수행해야 할 때
+- 내부망 전용이라 Storage 접근 경로를 열 수 없을 때
+
+## 정리
+
+애플리케이션 서버는 권한과 규칙을 판단하는 제어 평면에 두고, 파일 바이트는 Object Storage로 직접 흘려보내는 데이터 평면으로 분리해야 합니다. 대신 완료 검증과 미완료 정리를 서버가 책임져야 안전한 설계가 됩니다.
