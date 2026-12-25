@@ -668,6 +668,7 @@ const POST_CONFIGS: Record<string, PostConfig> = {
   'container-cpu-memory-limits':          { pattern: 'docker',  colors: { bg1: '#0d1b2e', bg2: '#1a3d6b', accent: '#60a5fa', accent2: '#93c5fd' } },
   'open-redirect-oauth-risk':             { pattern: 'shield',  colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
   'audit-log-table-design':               { pattern: 'traces',  colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
+  'direct-upload-object-storage':         { pattern: 'flow',    colors: { bg1: '#100e1e', bg2: '#2d2060', accent: '#fb923c', accent2: '#fed7aa' } },
 }
 
 // ── Title wrapping ───────────────────────────────────────────────────────────
