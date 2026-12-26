@@ -669,6 +669,9 @@ const POST_CONFIGS: Record<string, PostConfig> = {
   'open-redirect-oauth-risk':             { pattern: 'shield',  colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
   'audit-log-table-design':               { pattern: 'traces',  colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
   'direct-upload-object-storage':         { pattern: 'flow',    colors: { bg1: '#100e1e', bg2: '#2d2060', accent: '#fb923c', accent2: '#fed7aa' } },
+  'tail-latency-percentile':              { pattern: 'chart',   colors: { bg1: '#1c1714', bg2: '#3d302a', accent: '#fbbf24', accent2: '#fde68a' } },
+  'mtls-service-identity':                { pattern: 'shield',  colors: { bg1: '#0d1b2e', bg2: '#1a3d6b', accent: '#60a5fa', accent2: '#93c5fd' } },
+  'immutable-infrastructure-vs-mutable-server': { pattern: 'layers', colors: { bg1: '#0d1b2e', bg2: '#1a3d6b', accent: '#60a5fa', accent2: '#93c5fd' } },
 }
 
 // ── Title wrapping ───────────────────────────────────────────────────────────
