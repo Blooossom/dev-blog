@@ -1,0 +1,77 @@
+---
+title: mTLS가 서비스 간 통신에 제공하는 신원 보장
+date: '2026-12-26'
+category: DevOps
+tags:
+  - mTLS
+  - TLS
+  - Zero Trust
+  - 서비스 메시
+summary: >-
+  mTLS는 암호화에 더해 양쪽이 서로의 인증서를 검증해 서비스 신원을 보장한다. 일반 TLS와의 차이, 인증서 발급과 갱신, Spring 설정 예시를 정리한다.
+thumbnail: /thumbnails/mtls-service-identity.svg
+---
+
+mTLS는 단순 암호화가 아니라 서비스 간 신원 확인에서 어떤 보장을 제공할까요? 일반 TLS는 클라이언트가 서버를 확인하지만, mTLS는 서버도 클라이언트를 확인하므로 내부망에서도 누가 호출하는지를 암호학적으로 증명할 수 있습니다.
+
+## TLS와 mTLS 비교
+
+```
+일반 TLS                         mTLS
+Client ──ClientHello──▶ Server   Client ──ClientHello──▶ Server
+Client ◀──Server Cert── Server   Client ◀──Server Cert── Server
+(서버만 인증)                    Client ──Client Cert──▶ Server
+                                 (양방향 인증)
+```
+
+| 항목 | TLS | mTLS |
+|------|-----|------|
+| 서버 신원 검증 | O | O |
+| 클라이언트 신원 검증 | 보통 앱 레벨 토큰 | 인증서로 전송 계층에서 검증 |
+| 암호화 | O | O |
+| 인증서 관리 부담 | 서버만 | 모든 워크로드 |
+
+## mTLS가 보장하는 것
+
+1. 기밀성과 무결성: 도청과 변조를 막습니다.
+2. 호출자 신원: 인증서의 subject나 SPIFFE ID로 어떤 서비스인지 확인합니다.
+3. 피어 위조 방지: 사설 CA가 서명하지 않은 인증서는 연결 단계에서 거부됩니다.
+
+반대로 보장하지 않는 것도 분명합니다. 호출자가 누구인지는 알려 주지만 무엇을 해도 되는지, 즉 인가는 별도로 판단해야 합니다. 또한 사용자 신원은 mTLS가 아니라 JWT 같은 별도 수단이 전달해야 합니다.
+
+## Spring Boot 설정 예시
+
+```yaml
+server:
+  ssl:
+    enabled: true
+    key-store: classpath:server-keystore.p12
+    key-store-password: ${KEYSTORE_PASSWORD}
+    trust-store: classpath:ca-truststore.p12
+    trust-store-password: ${TRUSTSTORE_PASSWORD}
+    client-auth: need   # 클라이언트 인증서가 없으면 핸드셰이크 실패
+```
+
+```java
+@GetMapping("/internal/orders")
+public List<Order> orders(Authentication auth) {
+    // 인증서 CN을 호출자 서비스 ID로 사용하고 인가 정책을 적용
+    X509Certificate cert = ((X509AuthenticationToken) auth).getCertificate();
+    policy.assertAllowed(cert.getSubjectX500Principal().getName(), "orders:read");
+    return orderService.findAll();
+}
+```
+
+## 운영 과제
+
+| 과제 | 대응 |
+|------|------|
+| 인증서 발급 | 내부 CA, cert-manager, SPIRE 같은 자동 발급 |
+| 짧은 수명과 자동 갱신 | 수 시간에서 수 일 단위로 로테이션 |
+| 폐기 | 긴 수명 대신 짧은 수명으로 폐기 문제 완화 |
+| 앱 코드 부담 | 서비스 메시 사이드카가 mTLS를 대신 처리 |
+| 디버깅 | 핸드셰이크 실패 로그와 인증서 만료 알림 구축 |
+
+## 정리
+
+mTLS는 암호화를 넘어 양쪽 워크로드의 신원을 전송 계층에서 증명해 주지만, 인가는 별도로 설계해야 합니다. 인증서를 짧게 쓰고 자동으로 갱신하는 체계를 먼저 갖춘 뒤 도입하십시오.
