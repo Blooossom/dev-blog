@@ -24,7 +24,7 @@
 ## Network / Infrastructure
 
 396. TCP congestion window는 packet loss와 RTT 변화에 따라 어떻게 조정되고, 애플리케이션 latency에 어떤 영향을 줄까?
-397. tail latency는 평균 latency보다 왕 사용자 경험과 capacity planning에 더 중요한 지표가 될 수 있을까?
+~~397. tail latency는 평균 latency보다 왕 사용자 경험과 capacity planning에 더 중요한 지표가 될 수 있을까?~~ `작성완료`
 398. TLS termination을 edge, load balancer, application 중 어디에서 할지 결정할 때 어떤 보안과 운영 기준을 봐야 할까?
-399. mTLS는 단순 암호화가 아니라 서비스 간 신원 확인에서 어떤 보장을 제공할까?
+~~399. mTLS는 단순 암호화가 아니라 서비스 간 신원 확인에서 어떤 보장을 제공할까?~~ `작성완료`
 400. service mesh는 observability와 traffic control을 제공하지만, sidecar 비용과 운영 복잡도는 어떻게 증가할까?

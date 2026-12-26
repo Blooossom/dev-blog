@@ -20,4 +20,4 @@
 ## Network / Infrastructure
 
 405. container image supply chain 보안은 base image, dependency scan, signing, provenance를 어떻게 포함해야 할까?
-406. immutable infrastructure와 mutable server 운영 방식은 장애 복구와 drift 관리에서 어떻게 다를까?
+~~406. immutable infrastructure와 mutable server 운영 방식은 장애 복구와 drift 관리에서 어떻게 다를까?~~ `작성완료`
