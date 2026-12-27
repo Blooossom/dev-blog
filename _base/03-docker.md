@@ -19,5 +19,5 @@
 ~~93. 컨테이너의 CPU, memory limit을 설정하지 않으면 호스트와 다른 컨테이너에 어떤 영향을 줄 수 있을까?~~ `작성완료`
 ## Network / Infrastructure
 
-405. container image supply chain 보안은 base image, dependency scan, signing, provenance를 어떻게 포함해야 할까?
+~~405. container image supply chain 보안은 base image, dependency scan, signing, provenance를 어떻게 포함해야 할까?~~ `작성완료`
 ~~406. immutable infrastructure와 mutable server 운영 방식은 장애 복구와 drift 관리에서 어떻게 다를까?~~ `작성완료`
