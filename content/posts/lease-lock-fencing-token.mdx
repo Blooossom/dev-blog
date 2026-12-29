@@ -1,0 +1,80 @@
+---
+title: 리스 락과 펜싱 토큰으로 되살아난 좀비를 막는 법
+date: '2026-12-29'
+category: Architecture
+tags:
+  - 분산 락
+  - Lease
+  - Fencing Token
+  - 분산 시스템
+summary: >-
+  lease 기반 lock은 holder가 GC나 네트워크 지연으로 멈췄다가 되살아나면 두 클라이언트가 동시에 락을 가진다고 믿게 만든다. 단조 증가하는 펜싱 토큰을 자원 쪽에서 검증해 오래된 쓰기를 거부하는 방법을 정리한다.
+thumbnail: /thumbnails/lease-lock-fencing-token.svg
+---
+
+lease 기반 lock은 lock holder가 멈췄다가 다시 살아나는 경우 어떤 fencing token이 필요할까? 락에 만료 시간을 두면 죽은 holder 때문에 시스템이 영원히 막히지는 않지만, 대신 살아 있는데 잠시 멈춘 holder라는 새로운 문제가 생깁니다.
+
+## 문제: 만료된 락을 아직 쥐고 있다고 믿는 클라이언트
+
+```
+Client A        Lock Service      Client B        Storage
+   |--acquire------->|                |              |
+   |<--lease 10s-----|                |              |
+   |  (Full GC 15s)  |                |              |
+   |                 |--lease expire  |              |
+   |                 |<--acquire------|              |
+   |                 |---lease 10s--->|              |
+   |                 |                |--write(B)--->|
+   |  (GC 종료)      |                |              |
+   |--write(A)------------------------------------->|  덮어쓰기!
+```
+
+A는 자신의 lease가 만료됐다는 사실을 알 방법이 없습니다. 쓰기 직전에 만료 시간을 확인해도 확인과 쓰기 사이에 다시 멈출 수 있어서 클라이언트 쪽 검사만으로는 막을 수 없습니다.
+
+## 펜싱 토큰
+
+락을 발급할 때마다 단조 증가하는 번호를 함께 내려주고, 보호 대상 자원이 가장 큰 번호를 기억해 더 작은 번호의 요청을 거부합니다.
+
+```
+A: token 33 획득 → 멈춤
+B: token 34 획득 → write(34) 성공, 자원은 max=34 기억
+A: 재개 → write(33) 요청 → 33이 34보다 작으므로 거부
+```
+
+### 자원 쪽 검증 구현
+
+```java
+@Transactional
+public void updateWithFencing(long id, String value, long fencingToken) {
+    int updated = jdbc.update("""
+        UPDATE document
+           SET content = ?, last_token = ?
+         WHERE id = ? AND last_token <= ?
+        """, value, fencingToken, id, fencingToken);
+
+    if (updated == 0) {
+        throw new StaleLockException("오래된 펜싱 토큰: " + fencingToken);
+    }
+}
+```
+
+조건부 UPDATE 한 줄이 핵심입니다. 검증이 자원과 같은 원자적 연산 안에 있어야 의미가 있습니다.
+
+## 토큰 발급 방식 비교
+
+| 방식 | 단조 증가 보장 | 비고 |
+|------|---------------|------|
+| ZooKeeper zxid, znode 버전 | 보장 | 합의 기반이라 안전 |
+| etcd revision | 보장 | lease와 함께 사용 |
+| Redis SET NX와 TTL | 보장 안 됨 | 토큰이 없어 펜싱 불가 |
+| Redlock | 보장 안 됨 | 시계 가정에 의존 |
+
+Redis 단일 락은 효율 목적의 중복 방지에는 충분하지만, 정합성이 필요한 쓰기 보호에는 토큰을 줄 수 없다는 한계가 있습니다.
+
+## 설계 체크리스트
+
+- 자원이 토큰을 검증할 수 없다면 락만으로 안전을 보장하지 못합니다.
+- 외부 API처럼 토큰을 못 받는 대상은 멱등 키나 버전 컬럼으로 대신합니다.
+- lease 시간은 GC와 네트워크 지연의 최악값보다 충분히 길게 잡되, 안전은 토큰에 맡깁니다.
+
+lease는 활성(liveness)을 지켜 주고, 안전(safety)은 자원이 검증하는 펜싱 토큰이 지킵니다. 락을 쥐고 있다는 클라이언트의 믿음은 신뢰하지 말고, 쓰기 시점에 자원이 직접 확인해야 합니다.
