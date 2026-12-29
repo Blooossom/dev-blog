@@ -1,0 +1,73 @@
+---
+title: 백업이 있어도 복구를 장담할 수 없는 이유와 restore test
+date: '2026-12-29'
+category: Backend
+tags:
+  - Backup
+  - Restore
+  - RTO
+  - RPO
+  - DB 운영
+summary: >-
+  백업 파일이 존재한다는 사실과 서비스가 복구된다는 사실은 다르다. 손상, 누락, 버전 불일치, 시간 초과를 발견하려면 정기적인 restore test가 필요하며, RTO와 RPO를 실제 숫자로 검증해야 한다.
+thumbnail: /thumbnails/backup-restore-test.svg
+---
+
+backup이 있다고 해서 복구가 가능하다고 말할 수 없는 이유는 무엇이고, restore test는 왜 필요한가? 백업은 만드는 행위일 뿐이고, 사고 순간에 필요한 것은 정해진 시간 안에 쓸 수 있는 상태로 되돌리는 능력이기 때문입니다.
+
+## 백업이 있어도 복구가 실패하는 경우
+
+| 원인 | 증상 |
+|------|------|
+| 백업 파일 손상 | 비트 부패, 전송 중 잘림, 압축 오류 |
+| 불완전한 범위 | 일부 스키마, 바이너리 로그, 설정 누락 |
+| 암호화 키 분실 | 파일은 있으나 열 수 없음 |
+| 버전 불일치 | 새 메이저 버전에서 만든 덤프를 구버전에서 복원 불가 |
+| 권한과 의존성 | 복원 계정, 확장 모듈, 스토리지 용량 부족 |
+| 시간 초과 | 복원에 걸리는 시간이 허용 장애 시간을 넘김 |
+
+## RTO와 RPO
+
+```
+과거 ----[마지막 백업]----------[장애]----------[서비스 복구]---- 미래
+              |<------ RPO ------>|<------ RTO ------>|
+              유실 허용 데이터 구간      복구 허용 시간
+```
+
+백업 주기가 RPO를, 복원 소요 시간이 RTO를 결정합니다. 둘 다 실제로 측정하지 않으면 문서상의 숫자일 뿐입니다.
+
+## restore test 자동화
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+START=$(date +%s)
+aws s3 cp s3://backup/latest.dump /tmp/latest.dump
+sha256sum -c /tmp/latest.dump.sha256
+
+createdb restore_check
+pg_restore --no-owner -d restore_check /tmp/latest.dump
+
+# 검증 쿼리: 건수와 최신 시각 확인
+psql restore_check -tAc "SELECT count(*) FROM orders" | awk '$1 > 0 {ok=1} END {exit !ok}'
+psql restore_check -tAc "SELECT now() - max(created_at) FROM orders"
+
+echo "복원 소요: $(( $(date +%s) - START ))초"
+dropdb restore_check
+```
+
+### 검증 항목
+
+- 체크섬 일치 여부와 복원 명령의 성공 여부
+- 핵심 테이블의 건수와 최신 데이터 시각(RPO 확인)
+- 복원 소요 시간(RTO 확인)
+- 애플리케이션이 복원본에 붙어 기본 시나리오를 통과하는지
+
+## 운영 원칙
+
+- 복원 테스트를 CI 스케줄이나 배치로 정기 실행하고 실패 시 알림을 보냅니다.
+- 백업은 원본과 다른 계정, 다른 리전에 둬서 같은 사고에 함께 사라지지 않게 합니다.
+- 분기마다 사람이 런북만 보고 복구하는 훈련을 해서 문서의 빈틈을 찾습니다.
+
+복원해 본 적 없는 백업은 백업이 아니라 희망입니다. 복구는 백업 존재 여부가 아니라 복원 테스트로 측정한 RTO와 RPO로 증명해야 합니다.
