@@ -679,6 +679,8 @@ const POST_CONFIGS: Record<string, PostConfig> = {
   'lease-lock-fencing-token': { pattern: 'network',  colors: { bg1: '#100e1e', bg2: '#2d2060', accent: '#fb923c', accent2: '#fed7aa' } },
   'backup-restore-test': { pattern: 'flow',  colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
   'denormalization-tradeoffs': { pattern: 'layers',  colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
+  'wal-fsync-durability': { pattern: 'flow', colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
+  'online-index-creation-load': { pattern: 'layers', colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
 }
 
 // ── Title wrapping ───────────────────────────────────────────────────────────
