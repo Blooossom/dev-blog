@@ -1,0 +1,76 @@
+---
+title: 운영 중 대용량 테이블에 인덱스를 추가할 때의 부하와 안전한 방법
+date: '2026-12-30'
+category: Backend
+tags:
+  - Database
+  - Index
+  - Online DDL
+  - 운영
+  - PostgreSQL
+summary: >-
+  대용량 테이블에 인덱스를 만들면 테이블 스캔, 정렬, 락, 복제 지연 같은 부하가 생긴다. 운영 중 서비스를 보호하며 인덱스를 추가하는 방법을 정리한다.
+thumbnail: /thumbnails/online-index-creation-load.svg
+---
+
+대용량 테이블에 인덱스를 추가할 때 운영 중인 서비스에는 어떤 부하가 생길 수 있을까? 인덱스 생성은 단순한 메타데이터 변경이 아니라 테이블 전체를 읽어 정렬된 구조를 새로 만드는 무거운 작업이라, 잘못 실행하면 쓰기 차단과 지연 폭증으로 이어진다.
+
+## 생성 중 발생하는 부하
+
+```
+인덱스 생성 작업
+  ├─ 테이블 전체 순차 스캔  → 디스크 I/O, 버퍼 캐시 오염
+  ├─ 키 정렬 / B-Tree 구축  → CPU, 임시 공간(메모리/디스크)
+  ├─ 락 획득                → 쓰기 차단 가능성
+  └─ 인덱스 WAL/redo 기록   → 복제 지연, 디스크 증가
+```
+
+| 부하 | 증상 | 확인 지표 |
+|------|------|-----------|
+| I/O 폭증 | 평소 쿼리 지연, 캐시 적중률 하락 | 디스크 사용률, 읽기 지연 |
+| 락 대기 | INSERT, UPDATE 대기 누적, 커넥션 풀 고갈 | 락 대기 세션 수 |
+| 복제 지연 | 읽기 복제본의 오래된 데이터 | replication lag |
+| 디스크 부족 | 임시 파일과 인덱스 크기만큼 증가 | 여유 공간 |
+
+## 락이 가장 위험하다
+
+일반 방식의 인덱스 생성은 생성이 끝날 때까지 쓰기를 막을 수 있다. 수억 건 테이블이면 수십 분이 걸린다.
+
+### DB별 안전한 방법
+
+| DB | 방식 |
+|----|------|
+| PostgreSQL | CREATE INDEX CONCURRENTLY: 쓰기를 허용하며 생성, 대신 두 번 스캔해 더 오래 걸리고 실패 시 INVALID 인덱스가 남음 |
+| MySQL InnoDB | ALGORITHM=INPLACE, LOCK=NONE 옵션으로 온라인 DDL, 생성 중 변경 로그를 따로 쌓아 마지막에 반영 |
+| 대형 테이블 | pt-online-schema-change, gh-ost 같은 도구로 섀도 테이블 방식 사용 |
+
+```sql
+-- PostgreSQL: 쓰기 차단 없이 생성
+CREATE INDEX CONCURRENTLY idx_orders_user_created
+    ON orders (user_id, created_at);
+
+-- 실패했다면 INVALID 상태 인덱스를 지우고 재시도
+DROP INDEX CONCURRENTLY IF EXISTS idx_orders_user_created;
+```
+
+## 안전한 적용 절차
+
+1. 실행 계획으로 이 인덱스가 정말 쓰일지 먼저 검증한다.
+2. 여유 디스크와 복제 지연 한도를 확인한다.
+3. 트래픽이 낮은 시간대를 고른다.
+4. 락 타임아웃을 짧게 설정해 락 경합 시 빨리 포기하게 한다.
+5. 진행률과 락 대기, 복제 지연을 모니터링한다.
+6. 완료 후 실행 계획과 INVALID 여부를 확인한다.
+
+```java
+// 마이그레이션 실행 전 락 대기 상한 설정 예 (Spring JdbcTemplate)
+jdbcTemplate.execute("SET lock_timeout = '3s'");
+jdbcTemplate.execute(
+    "CREATE INDEX CONCURRENTLY idx_orders_user_created ON orders (user_id, created_at)");
+```
+
+주의할 점은 CONCURRENTLY 계열은 트랜잭션 블록 안에서 실행할 수 없다는 것이다. Flyway 같은 도구에서는 트랜잭션을 끄는 설정이 필요하다.
+
+## 정리
+
+인덱스 추가는 읽기를 빠르게 하는 대신 생성 시점에 큰 I/O와 락 위험을 치른다. 온라인 생성 옵션, 짧은 락 타임아웃, 저트래픽 시간대, 복제 지연 모니터링을 기본 절차로 삼으면 서비스를 지키면서 인덱스를 추가할 수 있다.
