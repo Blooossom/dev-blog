@@ -60,12 +60,12 @@
 ~~196. slow query log를 볼 때 단순 실행 시간 외에 lock wait, rows examined, rows sent를 같이 봐야 하는 이유는 무엇일까?~~ `작성완료`
 ~~197. backup이 있다고 해서 복구가 가능하다고 말할 수 없는 이유는 무엇이고, restore test는 왜 필요한가?~~ `작성완료`
 ~~198. migration 도중 컨럼 추가, backfill, 인덱스 생성은 무중단 배포에서 어떤 순서로 진행해야 할까?~~ `작성완료`
-199. 대용량 테이블에 인덱스를 추가할 때 운영 중인 서비스에 어떤 부하가 생길 수 있을까?
+~~199. 대용량 테이블에 인덱스를 추가할 때 운영 중인 서비스에 어떤 부하가 생길 수 있을까?~~ `작성완료`
 ~~200. DB 장애 대응에서 RPO와 RTO는 각각 무엇을 의미하고, 시스템 설계에 어떤 제약을 줄까?~~ `작성완료`
 ## Database / Storage
 
 ~~366. LSM tree 기반 저장소와 B-Tree 기반 저장소는 write amplification과 read amplification에서 어떻게 다를까?~~ `작성완료`
-367. WAL은 durability를 위해 어떤 순서 보장을 제공하고, fsync 정책에 따라 어떤 트레이드오프가 생길까?
+~~367. WAL은 durability를 위해 어떤 순서 보장을 제공하고, fsync 정책에 따라 어떤 트레이드오프가 생길까?~~ `작성완료`
 368. checkpoint는 DB 복구 시간을 줄이지만, 실행 중에는 어떤 I/O 부하를 만들 수 있을까?
 369. PostgreSQL의 vacuum은 MVCC와 어떤 관계가 있고, vacuum이 밀리면 어떤 증상이 생길까?
 370. MySQL InnoDB의 clustered index 구조는 primary key 선택에 어떤 영향을 줄까?
