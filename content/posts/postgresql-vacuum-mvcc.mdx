@@ -1,0 +1,113 @@
+---
+title: PostgreSQL vacuum과 MVCC — 죽은 튜플이 쌓이면 생기는 일
+date: '2026-12-31'
+category: Backend
+tags:
+  - PostgreSQL
+  - Vacuum
+  - MVCC
+  - Bloat
+summary: >-
+  PostgreSQL의 vacuum은 MVCC가 남긴 죽은 튜플을 정리하는 필수 유지보수 작업입니다. vacuum이 밀리면 테이블 bloat, 쿼리 지연, transaction ID wraparound까지 이어질 수 있어 원리와 모니터링 방법을 정리합니다.
+thumbnail: /thumbnails/postgresql-vacuum-mvcc.svg
+---
+
+PostgreSQL의 vacuum은 MVCC와 어떤 관계가 있고, vacuum이 밀리면 어떤 증상이 생길까요? 결론부터 말하면 vacuum은 MVCC의 부산물을 치우는 청소 작업이고, 청소가 밀리면 성능과 가용성 모두 흔들립니다.
+
+## MVCC가 죽은 튜플을 만드는 이유
+
+PostgreSQL은 UPDATE를 제자리 수정으로 처리하지 않습니다. 새 버전의 행을 추가하고, 이전 버전에는 삭제된 트랜잭션 ID(xmax)를 기록합니다. 덕분에 읽기는 쓰기를 막지 않지만 이전 버전이 그대로 남습니다.
+
+```
+UPDATE users SET name = 'B' WHERE id = 1;
+
+Heap page
+┌────────────────────────────────────────┐
+│ (id=1, name='A', xmin=100, xmax=200)   │  ← 죽은 튜플 (dead tuple)
+│ (id=1, name='B', xmin=200, xmax=0)     │  ← 현재 버전
+└────────────────────────────────────────┘
+```
+
+어떤 트랜잭션도 더는 볼 수 없는 버전이 되면 그 공간을 재사용해야 하는데, 이 일을 vacuum이 합니다.
+
+## vacuum이 하는 일
+
+| 작업 | 설명 |
+|------|------|
+| 죽은 튜플 회수 | 보이지 않는 버전의 공간을 재사용 가능 상태로 표시 |
+| 인덱스 정리 | 죽은 튜플을 가리키는 인덱스 엔트리 제거 |
+| visibility map 갱신 | index-only scan이 힙 접근을 생략하도록 지원 |
+| freeze | 오래된 XID를 frozen 처리해 wraparound 방지 |
+| 통계 갱신(analyze) | 옵티마이저용 통계 수집 |
+
+일반 VACUUM은 공간을 OS에 반환하지 않고 테이블 내부 재사용만 가능하게 합니다. VACUUM FULL은 테이블을 다시 쓰며 파일을 줄이지만 강한 락을 잡기 때문에 운영 중에는 조심해야 합니다.
+
+## vacuum이 밀릴 때의 증상
+
+### 1. 테이블과 인덱스 bloat
+
+죽은 튜플이 재사용되지 못하면 파일 크기가 계속 커집니다. 같은 행 수를 읽는데도 더 많은 페이지를 읽게 되어 캐시 효율이 떨어집니다.
+
+### 2. 쿼리 지연
+
+순차 스캔과 인덱스 스캔 모두 죽은 튜플을 건너뛰어야 하므로 느려집니다. 통계가 낡으면 잘못된 실행 계획까지 따라옵니다.
+
+### 3. transaction ID wraparound
+
+XID는 32비트라 약 21억 단위로 순환합니다. freeze가 진행되지 않으면 PostgreSQL은 데이터 손상을 막으려고 쓰기를 거부하고 안전 모드로 들어갑니다. 이 경우 장시간 다운타임이 불가피합니다.
+
+## 왜 vacuum이 밀릴까
+
+| 원인 | 설명 |
+|------|------|
+| 오래 열린 트랜잭션 | 가장 오래된 스냅샷보다 새로운 죽은 튜플은 회수할 수 없음 |
+| idle in transaction | 커밋도 롤백도 안 하는 세션이 xmin을 붙잡음 |
+| 복제 슬롯 정체 | 소비되지 않는 replication slot이 xmin을 고정 |
+| autovacuum 임계값 | 큰 테이블에서 기본 비율은 너무 늦게 동작 |
+| I/O 제한 | cost delay 설정이 보수적이면 처리 속도가 부족 |
+
+```sql
+-- 가장 오래된 트랜잭션 확인
+SELECT pid, state, now() - xact_start AS age, query
+FROM pg_stat_activity
+WHERE xact_start IS NOT NULL
+ORDER BY xact_start
+LIMIT 5;
+
+-- 죽은 튜플 비율 확인
+SELECT relname, n_live_tup, n_dead_tup,
+       last_autovacuum
+FROM pg_stat_user_tables
+ORDER BY n_dead_tup DESC
+LIMIT 10;
+```
+
+## 운영 대응
+
+큰 테이블은 전역 설정 대신 테이블 단위로 autovacuum을 더 공격적으로 조정합니다.
+
+```sql
+ALTER TABLE orders SET (
+  autovacuum_vacuum_scale_factor = 0.01,
+  autovacuum_vacuum_cost_limit = 2000
+);
+```
+
+또한 애플리케이션 쪽에서는 트랜잭션을 짧게 유지하고, Spring에서는 트랜잭션 안에서 외부 API 호출이나 긴 대기를 하지 않도록 경계를 좁혀야 합니다.
+
+```java
+@Transactional(timeout = 5)
+public void updateStock(Long id, int qty) {
+    // 외부 호출은 트랜잭션 밖에서 수행
+    stockRepository.decrease(id, qty);
+}
+```
+
+## 모니터링 체크리스트
+
+- 테이블별 죽은 튜플 비율과 마지막 autovacuum 시각
+- 가장 오래된 트랜잭션과 idle in transaction 세션 수
+- 복제 슬롯의 지연
+- 데이터베이스별 XID age (wraparound까지 남은 거리)
+
+vacuum은 MVCC가 읽기 동시성을 얻는 대가로 내는 청소 비용이므로, 오래 열린 트랜잭션을 줄이고 autovacuum이 쓰기 속도를 따라가도록 튜닝하는 것이 핵심 원칙입니다.
