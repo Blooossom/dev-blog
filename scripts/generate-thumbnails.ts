@@ -681,6 +681,8 @@ const POST_CONFIGS: Record<string, PostConfig> = {
   'denormalization-tradeoffs': { pattern: 'layers',  colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
   'wal-fsync-durability': { pattern: 'flow', colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
   'online-index-creation-load': { pattern: 'layers', colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
+  'postgresql-vacuum-mvcc': { pattern: 'flow', colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
+  'file-upload-security': { pattern: 'shield', colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
 }
 
 // ── Title wrapping ───────────────────────────────────────────────────────────
