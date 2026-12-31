@@ -1,0 +1,120 @@
+---
+title: 파일 업로드 보안 — 확장자 검사로 부족한 이유
+date: '2026-12-31'
+category: Backend
+tags:
+  - 파일 업로드
+  - MIME Sniffing
+  - 보안
+  - Spring
+summary: >-
+  파일 업로드는 확장자만 검사하면 쉽게 우회됩니다. 콘텐츠 시그니처 검증, MIME sniffing 차단, 실행 권한 분리, 저장소 분리까지 계층별 방어를 정리합니다.
+thumbnail: /thumbnails/file-upload-security.svg
+---
+
+file upload 기능에서 확장자 검사만으로 충분하지 않은 이유는 무엇이고, MIME sniffing과 실행 권한은 어떻게 봐야 할까요? 확장자와 Content-Type은 모두 클라이언트가 마음대로 정할 수 있는 값이기 때문에, 서버는 그 값을 신뢰하지 않는 전제로 설계해야 합니다.
+
+## 확장자 검사가 뚫리는 방식
+
+| 우회 기법 | 예시 |
+|-----------|------|
+| 이중 확장자 | shell.php.jpg, 서버 설정에 따라 php로 실행 |
+| 대소문자 | shell.PhP |
+| 널 바이트/특수문자 | 구버전 런타임에서 뒤쪽 잘림 |
+| Content-Type 위조 | 요청 헤더만 image/png로 변경 |
+| 폴리글랏 파일 | 유효한 이미지이면서 스크립트를 포함 |
+
+```
+공격자 요청
+POST /upload
+Content-Type: multipart/form-data
+  filename="avatar.png"        ← 검사 통과
+  Content-Type: image/png      ← 위조 가능
+  body: <?php system($_GET['c']); ?>
+```
+
+## 방어는 계층으로 쌓는다
+
+```
+업로드 요청
+   │
+   ▼
+[1] 크기·개수 제한
+   ▼
+[2] 허용 목록(allowlist) 확장자
+   ▼
+[3] 매직 바이트(시그니처) 검증
+   ▼
+[4] 재인코딩 / 바이러스 검사
+   ▼
+[5] 랜덤 이름으로 웹 루트 밖에 저장
+   ▼
+[6] 다운로드 시 안전한 헤더로 응답
+```
+
+### 허용 목록과 시그니처 검증
+
+차단 목록은 항상 빈틈이 생기므로 허용할 형식만 명시합니다. 확장자와 별개로 파일 앞부분의 시그니처를 읽어 실제 형식을 확인합니다.
+
+```java
+private static final Map<String, byte[]> SIGNATURES = Map.of(
+    "png", new byte[]{(byte) 0x89, 0x50, 0x4E, 0x47},
+    "jpg", new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF}
+);
+
+public void validate(MultipartFile file) throws IOException {
+    String ext = StringUtils.getFilenameExtension(file.getOriginalFilename());
+    byte[] sig = SIGNATURES.get(ext == null ? "" : ext.toLowerCase());
+    if (sig == null) throw new IllegalArgumentException("허용되지 않는 형식");
+
+    byte[] head = file.getInputStream().readNBytes(sig.length);
+    if (!Arrays.equals(head, sig)) {
+        throw new IllegalArgumentException("파일 내용이 확장자와 다릅니다");
+    }
+}
+```
+
+이미지는 서버에서 다시 인코딩하면 숨겨진 페이로드와 메타데이터를 대부분 제거할 수 있습니다.
+
+## MIME sniffing
+
+브라우저는 Content-Type이 모호하면 내용을 보고 형식을 추측합니다. 텍스트로 내려준 파일이 HTML로 해석되면 업로드된 파일이 곧 XSS 경로가 됩니다.
+
+| 방어 | 설정 |
+|------|------|
+| sniffing 차단 | X-Content-Type-Options: nosniff |
+| 강제 다운로드 | Content-Disposition: attachment |
+| 정확한 타입 | 저장된 검증 결과로 Content-Type 지정 |
+| 도메인 분리 | 업로드 파일은 별도 도메인에서 서빙 |
+
+```java
+return ResponseEntity.ok()
+    .header("X-Content-Type-Options", "nosniff")
+    .header("Content-Disposition", "attachment; filename=\"file.bin\"")
+    .contentType(MediaType.parseMediaType(storedType))
+    .body(resource);
+```
+
+## 실행 권한과 저장 위치
+
+- 업로드 디렉터리는 웹 루트 밖에 둡니다.
+- 디렉터리에는 실행 권한을 주지 않고, 웹 서버가 스크립트를 실행하지 않도록 설정합니다.
+- 원본 파일명은 메타데이터로만 보관하고 저장 이름은 UUID로 생성해 경로 조작을 막습니다.
+- 가능하면 객체 스토리지에 두고 애플리케이션 서버와 분리합니다.
+
+```java
+Path target = baseDir.resolve(UUID.randomUUID().toString()).normalize();
+if (!target.startsWith(baseDir)) throw new SecurityException("경로 조작 감지");
+Files.copy(file.getInputStream(), target);
+```
+
+## 추가로 챙길 항목
+
+| 위험 | 대책 |
+|------|------|
+| 대용량 업로드 DoS | 요청 크기와 시간 제한 |
+| 압축 폭탄 | 해제 크기와 파일 수 상한 |
+| SVG 내 스크립트 | 허용하지 않거나 sanitize |
+| 악성코드 | 백신 스캔 후 공개 |
+
+업로드 파일은 신뢰할 수 없는 입력이므로, 확장자 하나에 기대지 말고 허용 목록, 내용 검증, 격리 저장, 안전한 응답 헤더를 겹겹이 적용하는 것이 핵심 원칙입니다.
