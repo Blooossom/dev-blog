@@ -13,7 +13,7 @@
 ~~107. HTTP/2 multiplexing이 있어도 head-of-line blocking 문제가 완전히 사라지지 않는 이유는 무엇일까?~~ `작성완료`
 ~~108. HTTP/3가 TCP 대신 QUIC 위에서 동작하면서 얻는 이점은 무엇일까?~~ `작성완료`
 109. TLS handshake는 어떤 과정을 통해 암호화 키를 안전하게 합의할까?
-110. HTTPS를 사용해도 DNS 조회나 SNI를 통해 노출될 수 있는 정보는 무엇일까?
+~~110. HTTPS를 사용해도 DNS 조회나 SNI를 통해 노출될 수 있는 정보는 무엇일까?~~ `작성완료`
 ~~111. DNS 캐싱은 성능을 높이지만 장애 전파나 배포 롤백에서 어떤 문제를 만들 수 있을까?~~ `작성완료`
 112. CDN은 단순히 정적 파일을 가까운 곳에서 내려주는 시스템일까, 캐시 무효화와 origin 보호까지 포함하는 시스템일까?
 ~~113. 프록시, 리버스 프록시, 로드밸런서는 트래픽 흐름에서 각각 어떤 위치와 체임을 가질까?~~ `작성완료`
@@ -27,4 +27,4 @@
 ~~397. tail latency는 평균 latency보다 왕 사용자 경험과 capacity planning에 더 중요한 지표가 될 수 있을까?~~ `작성완료`
 398. TLS termination을 edge, load balancer, application 중 어디에서 할지 결정할 때 어떤 보안과 운영 기준을 봐야 할까?
 ~~399. mTLS는 단순 암호화가 아니라 서비스 간 신원 확인에서 어떤 보장을 제공할까?~~ `작성완료`
-400. service mesh는 observability와 traffic control을 제공하지만, sidecar 비용과 운영 복잡도는 어떻게 증가할까?
+~~400. service mesh는 observability와 traffic control을 제공하지만, sidecar 비용과 운영 복잡도는 어떻게 증가할까?~~ `작성완료`

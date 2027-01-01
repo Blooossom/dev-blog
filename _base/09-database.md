@@ -68,7 +68,7 @@
 ~~367. WAL은 durability를 위해 어떤 순서 보장을 제공하고, fsync 정책에 따라 어떤 트레이드오프가 생길까?~~ `작성완료`
 368. checkpoint는 DB 복구 시간을 줄이지만, 실행 중에는 어떤 I/O 부하를 만들 수 있을까?
 ~~369. PostgreSQL의 vacuum은 MVCC와 어떤 관계가 있고, vacuum이 밀리면 어떤 증상이 생길까?~~ `작성완료`
-370. MySQL InnoDB의 clustered index 구조는 primary key 선택에 어떤 영향을 줄까?
+~~370. MySQL InnoDB의 clustered index 구조는 primary key 선택에 어떤 영향을 줄까?~~ `작성완료`
 371. secondary index가 clustered index를 다시 참조하는 구조는 조회 비용에 어떤 의미를 가질까?
 372. phantom read를 막기 위한 predicate lock과 next-key lock은 구현 관점에서 어떻게 다를까?
 373. serializable isolation은 완전한 직렬 실행과 같은 결과를 보장하지만 처리량에는 어떤 비용을 만들까?
