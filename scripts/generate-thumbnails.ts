@@ -683,6 +683,9 @@ const POST_CONFIGS: Record<string, PostConfig> = {
   'online-index-creation-load': { pattern: 'layers', colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
   'postgresql-vacuum-mvcc': { pattern: 'flow', colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
   'file-upload-security': { pattern: 'shield', colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
+  'innodb-clustered-index-pk': { pattern: 'layers', colors: { bg1: '#042712', bg2: '#155235', accent: '#6ee7b7', accent2: '#bbf7d0' } },
+  'tls-sni-dns-exposure': { pattern: 'shield', colors: { bg1: '#1c1714', bg2: '#3d302a', accent: '#fbbf24', accent2: '#fde68a' } },
+  'service-mesh-sidecar-cost': { pattern: 'network', colors: { bg1: '#0d1b2e', bg2: '#1a3d6b', accent: '#60a5fa', accent2: '#93c5fd' } },
 }
 
 // ── Title wrapping ───────────────────────────────────────────────────────────
