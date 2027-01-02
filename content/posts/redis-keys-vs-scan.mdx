@@ -1,0 +1,91 @@
+---
+title: Redis KEYS 대신 SCAN을 써야 하는 이유와 SCAN의 한계
+date: '2027-01-02'
+category: Backend
+tags:
+  - Redis
+  - SCAN
+  - 운영
+  - 성능
+summary: >-
+  KEYS 명령어는 싱글 스레드 Redis 전체를 멈추게 할 수 있습니다. SCAN의 커서 기반 순회 방식과 중복, 누락, 전체 일관성 부재라는 한계, 그리고 Spring에서의 안전한 사용법을 정리합니다.
+thumbnail: /thumbnails/redis-keys-vs-scan.svg
+---
+
+`KEYS` 명령어가 운영 환경에서 위험한 이유는 무엇이고, `SCAN`은 어떤 한계를 가질까요? 개발 환경에서는 잘 되던 `KEYS user:*`가 운영에서 장애를 일으키는 이유는 Redis의 명령 실행 모델에 있습니다.
+
+## KEYS가 위험한 이유
+
+Redis는 명령을 하나의 스레드에서 순차 실행합니다. `KEYS pattern`은 전체 키 공간을 한 번에 훑기 때문에 시간 복잡도가 O(N)이고, 실행되는 동안 다른 모든 명령이 대기합니다.
+
+```
+클라이언트 A: KEYS user:*   ──► [ 전체 키 1,000만 개 순회 ... 수 초 ]
+클라이언트 B: GET session:1  ──► 대기
+클라이언트 C: SET cart:9 ... ──► 대기
+                                  └─ 타임아웃, 장애 전파
+```
+
+키가 수백만 개를 넘으면 단일 명령이 수 초간 서버를 멈추게 하고, 그동안 쌓인 요청이 타임아웃과 재시도를 일으켜 장애가 커집니다.
+
+## SCAN의 동작 방식
+
+`SCAN`은 커서를 사용해 키 공간을 나눠 순회합니다. 한 번 호출할 때 소량만 확인하고 다음 커서를 돌려주므로, 호출 사이사이에 다른 명령이 끼어들 수 있습니다.
+
+```
+SCAN 0 MATCH user:* COUNT 100
+→ 1) "17920"         (다음 커서)
+  2) [user:1, user:7] (이번에 찾은 키)
+
+SCAN 17920 MATCH user:* COUNT 100
+→ ... 커서가 0으로 돌아오면 순회 종료
+```
+
+| 구분 | KEYS | SCAN |
+|------|------|------|
+| 실행 방식 | 한 번에 전체 순회 | 커서 기반 분할 순회 |
+| 서버 블로킹 | 길게 발생 | 호출당 짧게 발생 |
+| 결과 일관성 | 호출 시점 스냅샷 | 보장하지 않음 |
+| 운영 사용 | 사실상 금지 | 권장 |
+
+## SCAN의 한계
+
+SCAN은 KEYS의 대안이지만 만능은 아닙니다.
+
+- **중복 반환 가능**: 리해싱 중에는 같은 키가 여러 번 나올 수 있어 클라이언트에서 중복 제거가 필요합니다.
+- **누락 가능성**: 순회 중 추가된 키는 나오지 않을 수 있습니다. 순회 시작부터 끝까지 존재한 키만 반드시 한 번 이상 반환됩니다.
+- **MATCH는 서버 필터**: 패턴 매칭은 순회한 뒤 걸러내는 방식이라, 일치하는 키가 적어도 전체 키 공간을 끝까지 돌아야 합니다. COUNT는 힌트일 뿐 반환 개수를 보장하지 않습니다.
+- **전체 소요 시간은 줄지 않음**: 블로킹을 쪼갤 뿐, 총 작업량은 O(N)입니다.
+
+## Spring에서 안전하게 사용하기
+
+```java
+public Set<String> scanKeys(StringRedisTemplate template, String pattern) {
+    Set<String> keys = new HashSet<>(); // 중복 제거
+    ScanOptions options = ScanOptions.scanOptions()
+            .match(pattern)
+            .count(200)
+            .build();
+
+    try (Cursor<String> cursor = template.scan(options)) {
+        while (cursor.hasNext()) {
+            keys.add(cursor.next());
+        }
+    }
+    return keys;
+}
+```
+
+커서는 반드시 닫아야 커넥션이 반환됩니다. 삭제 작업이라면 한 번에 모으지 말고 배치 단위로 `UNLINK`를 호출해 메모리 부담도 줄이세요.
+
+## 근본적인 대안
+
+키 패턴으로 검색해야 하는 설계 자체를 바꾸는 편이 가장 좋습니다.
+
+| 요구 | 대안 |
+|------|------|
+| 특정 사용자 키 묶음 삭제 | Set이나 Hash에 키 목록을 별도로 관리 |
+| 주기적 정리 | TTL로 자동 만료 |
+| 키 단위 통계 | 별도 인덱스 구조 또는 replica에서 SCAN 수행 |
+| 실수 방지 | rename-command 또는 ACL로 KEYS 차단 |
+
+KEYS는 운영 환경에서 쓰지 않고 SCAN으로 대체하되, SCAN도 중복과 누락을 감안해 멱등하게 처리해야 합니다. 더 나아가 패턴 검색이 필요 없도록 키 구조를 설계하는 것이 가장 안전합니다.
